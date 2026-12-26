@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.nicegui/
+
+# Proyek dan model
+*.bcat.json
+*.mct
+*.mcb
+.env

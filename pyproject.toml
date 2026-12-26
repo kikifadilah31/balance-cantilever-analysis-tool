@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bcat"
+description = "Alat desain jembatan box girder balance cantilever: segmentasi, pemodelan, construction stage, dan ekspor MIDAS Civil NX."
+readme = "README.md"
+# 3.11 saja: uji golden generator lama terbukti di versi ini (PRD bagian 7).
+requires-python = ">=3.11,<3.12"
+dynamic = ["version"]
+authors = [{ name = "Kiki Fadilah Tanjung" }]
+dependencies = [
+    "ezdxf>=1.4.4,<2",
+    # Jendela native lewat pywebview, atau peramban dengan --browser.
+    "nicegui[native]>=4.2,<5",
+    "numpy>=2.4.2,<3",
+    "openpyxl>=3.1,<4",
+    "pandas>=2.3.3,<3",
+    "pydantic>=2.7,<3",
+    # Angka SNI 1725 dan SNI 2833 disimpan di bcat/sni/data/*.yaml.
+    "pyyaml>=6,<7",
+    # Konstanta puntir dan luas geser penampang di file MCT.
+    "sectionproperties>=3.10.2,<4",
+    "shapely>=2.1.2,<3",
+]
+
+[project.scripts]
+bcat = "bcat.ui.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-xdist>=3",
+    "ruff>=0.5",
+]
+
+
+[tool.hatch.version]
+path = "bcat/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["bcat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E9", "F"]

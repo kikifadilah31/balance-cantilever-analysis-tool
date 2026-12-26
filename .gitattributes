@@ -1,0 +1,3 @@
+* text=auto
+# Disimpan apa adanya (CRLF), supaya unduhan langsung dari GitHub juga bisa dijalankan cmd
+*.bat -text
