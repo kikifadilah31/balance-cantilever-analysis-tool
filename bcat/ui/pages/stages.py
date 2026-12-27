@@ -6,16 +6,21 @@ from collections.abc import Callable, Sequence
 
 from nicegui import ui
 
+from bcat.fem.stage_marks import StageMark
 from bcat.project.model import MainPier, Project, SegmentDays
 from bcat.stages.plan import CODE_NAMES, CODES, closure_steps
-from bcat.stages.state import describe
+from bcat.stages.state import StageState, describe
 from bcat.ui import components as c
 from bcat.ui import drawings
+from bcat.ui.model_drawing import INK, model_symbols, model_view, pier_region
 from bcat.ui.pages.layout import legend
 from bcat.ui.state import SESSION
 
 SHORING = {"stressed": "Sesudah stressing bentang samping", "dismantle": "Bersama pembongkaran traveller"}
 FIXITY = {"last": "Sesudah closure di kedua sisinya", "first": "Sesudah closure pertama"}
+
+#: Gambar satu stage: bentuk jembatannya, atau model yang dikirim ke MIDAS.
+PICTURES = {"bridge": "Jembatan", "model": "Model"}
 
 #: Durasi yang boleh kosong: arti kosongnya, dan keterangannya.
 OPTIONAL = {"closure_wet_middle": ("sama", "Closure bentang tengah; kosong = sama dengan closure samping"),
@@ -148,13 +153,14 @@ def _groups(k: int) -> None:
         ui.label("Tidak ada perubahan; hanya waktu yang berjalan.").classes("teks-sub")
 
 
-def _notation(kinds: set[str]) -> None:
+def _notation(kinds: set[str], symbols: Callable[[set[str]], list[tuple[str, str]]] = drawings.stage_symbols,
+              keep: str = drawings.CHANGE_COLOR["keep"]) -> None:
     """Arti warna dan simbol boundary dan beban."""
     change = drawings.CHANGE_COLOR
     legend([(f"{drawings.CHANGE_NAME[key]} ({sign})", change[key]) for key, sign in (("on", "+"), ("off", "−"))]
-           + [("Boundary dan beban yang tetap aktif", change["keep"])])
-    with ui.row().classes("gap-x-4 gap-y-1"):
-        for name, picture in drawings.stage_symbols(kinds):
+           + [("Tetap aktif", keep)])
+    with ui.row().classes("keterangan-warna gap-x-4 gap-y-1"):
+        for name, picture in symbols(kinds):
             with ui.row().classes("items-center gap-1 no-wrap"):
                 ui.html(picture, sanitize=False)
                 ui.label(name).classes("teks-bantu")
@@ -194,8 +200,47 @@ def stage_browser(view: dict, changed: Callable[[], None] = lambda: None, groups
         draw()
         changed()
 
+    def pick(key: str, value: str | int) -> None:
+        view[key] = value
+        part.set_visibility(view["picture"] == "model")
+        draw()
+
+    piers = SESSION.project.piers
+    if view.setdefault("part", -1) >= len(piers):
+        view["part"] = -1
     stage_picker([s.stage.name for s in states], view, show)
+    with ui.row().classes("w-full items-center gap-3"):
+        ui.toggle(PICTURES, value=view.setdefault("picture", "bridge"), on_change=lambda e: pick("picture", e.value)).props(
+            'no-caps unelevated padding="4px 12px"').mark("pilih-gambar")
+        part = ui.select({-1: "Seluruh jembatan", **{i: p.id for i, p in enumerate(piers)}}, value=view["part"], label="Bagian",
+                         on_change=lambda e: pick("part", e.value)).props("outlined dense options-dense").classes("w-44").mark("pilih-bagian")
+        part.set_visibility(view["picture"] == "model")
     box = ui.column().classes("w-full gap-3")
+
+    def draw_bridge(state: StageState, marks: Sequence[Sequence[StageMark]], k: int) -> None:
+        r = SESSION.results
+        with ui.element("div").classes("gambar-lebar"):
+            c.drawing(drawings.stage_view(r.project, r.sections, state, r.tendons.tendons, r.paths, r.surface,
+                                          marks=marks[k] if marks else (), every=marks), file=f"stage_{state.stage.name}")
+        if marks:
+            _notation({m.kind for found in marks for m in found})
+        else:
+            ui.label("Notasi boundary dan beban tampil setelah semua pier punya kolom dan modelnya tanpa kesalahan.").classes("teks-bantu")
+        legend([*drawings.STAGE_LEGEND, *((f"Tendon {name.lower()}", drawings.TENDON_COLOR[key])
+                                          for key, name in drawings.TENDON_NAME.items())])
+
+    def draw_model(marks: Sequence[Sequence[StageMark]], k: int) -> None:
+        r = SESSION.results
+        if not marks:
+            ui.label("Gambar model tampil setelah semua pier punya kolom dan modelnya tanpa kesalahan.").classes("teks-sub")
+            return
+        region = None if view["part"] < 0 else pier_region(r.project, r.layout, view["part"])
+        with ui.element("div").classes("gambar-lebar"):
+            here = "" if region is None else f" {r.project.piers[view['part']].id}"
+            c.drawing(model_view(r.project, r.layout, r.model, k, r.active_elements[k], marks, region),
+                      f"Model{here} di stage {r.model.stages[k].name}", f"model{here}_{r.model.stages[k].name}")
+        _notation({m.kind for found in marks for m in found}, model_symbols, INK)
+        ui.label("Tunjuk node, elemen, link, atau boundary untuk nomor dan ukurannya. Pilih satu pier supaya nomor nodenya tertulis.").classes("teks-bantu")
 
     def draw() -> None:
         r, k = SESSION.results, view["stage"]
@@ -207,15 +252,10 @@ def stage_browser(view: dict, changed: Callable[[], None] = lambda: None, groups
                 ui.label(describe(r.project, s.events)).classes("text-sm font-medium").mark("isi-stage")
                 ui.label(f"{k + 1} dari {len(states)}, hari {c.format_number(s.day)}, "
                          f"lama {c.format_number(s.duration)} hari").classes("teks-sub angka")
-            with ui.element("div").classes("gambar-lebar"):
-                c.drawing(drawings.stage_view(r.project, r.sections, state, r.tendons.tendons, r.paths, r.surface,
-                                              marks=marks[k] if marks else (), every=marks))
-            if marks:
-                _notation({m.kind for found in marks for m in found})
+            if view["picture"] == "model":
+                draw_model(marks, k)
             else:
-                ui.label("Notasi boundary dan beban tampil setelah semua pier punya kolom dan modelnya tanpa kesalahan.").classes("teks-bantu")
-            legend([*drawings.STAGE_LEGEND, *((f"Tendon {name.lower()}", drawings.TENDON_COLOR[key])
-                                              for key, name in drawings.TENDON_NAME.items())])
+                draw_bridge(state, marks, k)
             if groups and marks:
                 _groups(k)
     draw()

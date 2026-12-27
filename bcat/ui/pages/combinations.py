@@ -8,7 +8,7 @@ from typing import Any, get_args
 
 from nicegui import ui
 
-from bcat.loads.combine import Cell, Combined, Listed
+from bcat.loads.combine import Cell, Combined, Listed, load_label
 from bcat.loads.explain import STANDARD
 from bcat.project.model import PermanentCode, Project, SeismicTarget
 from bcat.segmentation.issues import num, parse_number
@@ -22,7 +22,7 @@ ROOT = "loads.combinations"
 PER_PAGE = 40
 SHRINKAGE = {"sni": "0,5 menurut SNI Tabel 21", "effective": "1, inersia efektif (SNI Ps. 6.1)",
              "segmental": "Sama dengan MS (AASHTO segmental)"}
-PRESTRESS = {"separate": "Primer dan sekunder terpisah", "total": "Digabung menjadi satu PR"}
+PRESTRESS = {"separate": "Primer dan sekunder terpisah", "total": "Digabung menjadi satu beban PR"}
 SUPERIMPOSED = {"general": "Umum", "utilities": "Umum, termasuk utilitas", "supervised": "Khusus, terawasi"}
 LIMITS = {True: "Maksimum dan minimum", False: "Maksimum saja"}
 DEFORMATION = {False: "Gaya saja", True: "Gaya dan deformasi"}
@@ -69,6 +69,11 @@ def _load_name(code: str) -> str:
     return sni_data.tipe_beban()[code]["nama"]
 
 
+def _label(code: str) -> str:
+    """Nama beban di layar, sama dengan di kombinasi yang ditulis."""
+    return load_label(SESSION.project.loads.combinations, code)
+
+
 def _values(cell: Cell) -> str:
     return " / ".join(num(v, 3) for v in cell.values) or "tidak ditinjau"
 
@@ -76,7 +81,7 @@ def _values(cell: Cell) -> str:
 # --- faktor beban -------------------------------------------------------------------------
 
 def _tip(found: Combined, code: str, load: str, cell: Cell) -> str:
-    lines = [f"{_title(code)}, {load}: {_values(cell)}"]
+    lines = [f"{_title(code)}, {_label(load)}: {_values(cell)}"]
     if cell.reason:
         lines += [f"Menurut SNI: {_values(found.cell(code, load, plain=True))}", f"Alasan: {cell.reason}"]
     elif cell.clause:
@@ -87,7 +92,7 @@ def _tip(found: Combined, code: str, load: str, cell: Cell) -> str:
 def _matrix_html(found: Combined, state: dict[str, Any]) -> str:
     codes = [code for code, b in found.basic.items() if b.active]
     out = ["<div class='tabel-wadah'><table class='tabel matriks'><thead><tr><th class='kiri'>Kombinasi</th>"]
-    out += [f"<th data-tip='{html.escape(_load_name(x))}'>{x}</th>" for x in found.codes]
+    out += [f"<th data-tip='{html.escape(_load_name(x))}'>{_label(x)}</th>" for x in found.codes]
     out.append("</tr></thead><tbody>")
     for code in codes:
         out.append(f"<tr><td class='kiri'><b>{code}</b><small>{html.escape(_title(code))}</small></td>")
@@ -98,7 +103,7 @@ def _matrix_html(found: Combined, state: dict[str, Any]) -> str:
             text = "<br>".join(num(v, 3) for v in cell.values) or "-"
             out.append(f"<td><button type='button' class='{' '.join(kinds)}' data-sel='{code}.{load}' "
                        f"data-tip='{html.escape(_tip(found, code, load, cell), quote=True)}' "
-                       f"aria-label='{html.escape(f'{_title(code)}, {load}: {_values(cell)}', quote=True)}'>{text}</button></td>")
+                       f"aria-label='{html.escape(f'{_title(code)}, {_label(load)}: {_values(cell)}', quote=True)}'>{text}</button></td>")
         out.append("</tr>")
     out.append("</tbody></table></div>")
     return "".join(out)
@@ -157,18 +162,18 @@ def _factor_card(state: dict[str, Any]) -> None:
             def change(p: Project) -> None:
                 for code in chosen:
                     p.loads.combinations.replace_factor(code, load, value, reason.value)
-            c.attempt(change, f"Faktor {load} diganti di {', '.join(chosen)}")
+            c.attempt(change, f"Faktor {_label(load)} diganti di {', '.join(chosen)}")
 
         def restore() -> None:
             def change(p: Project) -> None:
                 for code in chosen:
                     p.loads.combinations.replace_factor(code, load, None)
-            c.attempt(change, f"Faktor {load} kembali menurut SNI di {', '.join(chosen)}")
+            c.attempt(change, f"Faktor {_label(load)} kembali menurut SNI di {', '.join(chosen)}")
 
         with c.fields(170):
             ui.select(active, multiple=True, value=chosen, label="Kombinasi dasar", on_change=select("kombinasi")).tooltip(
                 "Bisa lebih dari satu").mark("pilih-kombinasi")
-            ui.select({x: f"{x}, {_load_name(x)}" for x in found.codes}, value=load, label="Beban", on_change=select("beban")).mark("pilih-beban")
+            ui.select({x: f"{_label(x)}, {_load_name(x)}" for x in found.codes}, value=load, label="Beban", on_change=select("beban")).mark("pilih-beban")
             factor = ui.input("Faktor pengganti", value=c.format_number(old.factor) if old else "").props(
                 "inputmode=decimal autocomplete=off").without_auto_validation().mark("faktor-pengganti")
         reason = ui.input("Alasan", value=old.reason if old else "").props(
@@ -204,17 +209,17 @@ def _overrides(found: Combined | None) -> None:
         def change(p: Project) -> None:
             for code in codes:
                 p.loads.combinations.replace_factor(code, load, None)
-        c.attempt(change, f"Faktor {load} kembali menurut SNI di {', '.join(codes)}")
+        c.attempt(change, f"Faktor {_label(load)} kembali menurut SNI di {', '.join(codes)}")
 
     c.section_title("Faktor yang diganti")
     with c.table(["Beban", "<Kombinasi", "SNI", "Dipakai", "<Alasan", ""]):
         for (load, plain, factor, reason), codes in groups.items():
             with ui.element("tr"):
-                for text, kind in ((load, "kiri"), (", ".join(codes), "kiri"), (plain, ""), (num(factor, 3), ""), (reason, "kiri kalimat")):
+                for text, kind in ((_label(load), "kiri"), (", ".join(codes), "kiri"), (plain, ""), (num(factor, 3), ""), (reason, "kiri kalimat")):
                     with c.cell(kind):
                         ui.label(text)
                 with c.cell():
-                    c.small_button("undo", f"Kembalikan {load} di {', '.join(codes)} ke SNI",
+                    c.small_button("undo", f"Kembalikan {_label(load)} di {', '.join(codes)} ke SNI",
                                    lambda load=load, codes=codes: restore(load, codes))
 
 
@@ -292,14 +297,14 @@ def _targets_tab(state: dict[str, Any]) -> None:
         def write(p: Project, on: bool) -> None:
             t = p.loads.combinations.targets[k]
             t.permanent = [x for x in get_args(PermanentCode) if (on if x == load else x in t.permanent)]
-        c.check(None, f"{load} ikut di target {k + 1}", read=lambda p: load in p.loads.combinations.targets[k].permanent, write=write)
+        c.check(None, f"{_label(load)} ikut di target {k + 1}", read=lambda p: load in p.loads.combinations.targets[k].permanent, write=write)
 
     with c.card("Target gempa", "vibration", "Setiap target mendesain bagian yang berbeda, dengan faktor modifikasi respons R sendiri. "
                                              "Kombinasinya dibuat terpisah."):
         c.live(lambda: None if SESSION.project.loads.seismic else ui.label(
             "Gempa belum diisi di halaman Pembebanan, jadi target ini belum dipakai.").classes("teks-sub"))
         with ui.element("div").classes("w-full rapat"), c.table(
-                ["Nama", "R", *(["Pengali R konstruksi"] if building else []), "Rasio ortogonal", *get_args(PermanentCode), "ASD fondasi", "Dipakai", ""]):
+                ["Nama", "R", *(["Pengali R konstruksi"] if building else []), "Rasio ortogonal", *map(_label, get_args(PermanentCode)), "ASD fondasi", "Dipakai", ""]):
             for k in range(len(SESSION.project.loads.combinations.targets)):
                 with ui.element("tr"):
                     with c.cell("kiri"):

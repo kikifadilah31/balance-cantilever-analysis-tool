@@ -28,6 +28,7 @@ from bcat.tendon.plan import path_length
 HEAD = PatternFill("solid", fgColor="1F4E79")
 KIND = {"core": "Inti pier table", "end": "SGPT", "segment": "Segmen", "closure": "Closure", "sgcw": "SGCW"}
 TENDON = {"cantilever": "Kantilever", "bottom": "Bentang, pelat bawah", "top": "Bentang, pelat atas"}
+STRESSED = {"both": "Kedua ujung", "start": "Ujung awal", "end": "Ujung akhir"}
 _CONTROL = re.compile(r"[\x00-\x1f]+")
 
 Column = tuple[str, str, float]   # judul, format angka, lebar
@@ -96,7 +97,8 @@ def _tendons(g: BridgeGeometry) -> Iterable[Sequence]:
     for t, path, _ in g.tendons:
         long = path_length(path)
         strand = m.strand.area * 1e-6 * m.tendon.strands * long * 7850.0
-        yield t.name, TENDON[t.kind], t.group, t.start, t.end, abs(t.y), t.depth, long, m.tendon.strands, strand
+        yield (t.name, TENDON[t.kind], t.group, t.start, t.end, abs(t.y), t.depth, long, m.tendon.strands, strand,
+               STRESSED[t.stressing])
 
 
 def _summary(sheet: Worksheet, g: BridgeGeometry, schedule: Schedule, blocks: list, tendons: list) -> None:
@@ -154,7 +156,7 @@ def workbook(g: BridgeGeometry, schedule: Schedule, arms: Mapping[str, ArmCheck]
          _joints(g)),
         ("Tendon", [("Tendon", "@", 24), ("Jenis", "@", 21), ("Group beban", "@", 19), ("Stasiun awal (m)", m3, 11),
                     ("Stasiun akhir (m)", m3, 11), ("Jarak dari as box (m)", m3, 11), ("Dari muka pelat (m)", m3, 11),
-                    ("Panjang (m)", m3, 11), ("Strand", "0", 8), ("Berat strand (kg)", "#,##0.0", 11)], tendons),
+                    ("Panjang (m)", m3, 11), ("Strand", "0", 8), ("Berat strand (kg)", "#,##0.0", 11), ("Ditarik dari", "@", 13)], tendons),
         ("Stage", [("Stage", "@", 30), ("Hari mulai", "0.##", 10), ("Lama (hari)", "0.##", 10), ("Pekerjaan", "@", 80)],
          [(s.name, s.day, s.duration, describe(g.project, s.events)) for s in schedule.stages]),
     ):

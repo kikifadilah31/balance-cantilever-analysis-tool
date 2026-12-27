@@ -18,6 +18,9 @@ from bcat.box.psc_1cell import PSCBox1Cell
 from bcat.box.section_properties import polygon_geometric_properties
 from bcat.stages.plan import Event
 
+#: Isian yang ditambahkan sesudah ada hasil analisis tersimpan; lihat :func:`bcat.analysis.forces.fingerprint`.
+LATER = {"later": True}
+
 
 @dataclass(frozen=True)
 class Node:
@@ -371,11 +374,12 @@ class Tendon:
 
 @dataclass(frozen=True)
 class Jacking:
-    """Tegangan yang ditarik di kedua ujung satu tendon."""
+    """Tegangan yang ditarik di satu tendon, di kedua ujungnya atau di salah satunya."""
     case: str
     group: str
     tendon: str
     stress: float                 # MPa
+    where: Literal["both", "start", "end"] = field(default="both", metadata=LATER)     # start = ujung pertama lintasannya
 
 
 # --- construction stage -----------------------------------------------------------------

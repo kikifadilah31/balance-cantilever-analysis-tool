@@ -155,6 +155,9 @@ Thickness = Annotated[ThicknessBySegment | ThicknessByDistance, Field(discrimina
 # --- tendon -------------------------------------------------------------------------
 
 DECK_END = "UJUNG"                # angkur di ujung dek, bukan di segmen
+SGCW = "SGCW"                     # awalan nama segmen cor SGCW
+#: Ujung tempat tendon ditarik. ``start`` = ujung di stasiun yang lebih kecil.
+Stressing = Literal["both", "start", "end"]
 
 
 def segment_index(name: str) -> int:
@@ -173,6 +176,13 @@ def _segment(value: str) -> str:
     return value
 
 
+def _span_end(value: str) -> str:
+    text = value.strip().upper()
+    if text == DECK_END or re.fullmatch(SGCW + r"(0[1-9]|[1-9]\d+)", text):
+        return text
+    return _segment(value)
+
+
 class _TendonPair(Model):
     """Sepasang tendon: kiri, dan cerminannya di kanan. ``y`` dari as box, ``z`` dari muka beton
     ke as ducting. Ducting lurus, lalu berbelok ke angkurnya di dalam segmen angkur."""
@@ -181,6 +191,7 @@ class _TendonPair(Model):
     anchor_y: Positive | None = None              # kosong = sama dengan ducting
     anchor_z: Positive | None = None
     radius: NonNegative = 100.0                   # belokan ke angkur; 0 = patah
+    stressing: Stressing = "both"
 
     @property
     def anchor(self) -> tuple[float, float]:
@@ -197,17 +208,22 @@ class CantileverTendon(_TendonPair):
 class SpanTendon(_TendonPair):
     """Dari segmen ``start`` di lengan kiri ke ``end`` di lengan kanan, termasuk kedua segmen itu.
 
-    Di bentang samping, ujung yang di dek akhir diisi :data:`DECK_END`; di sana tendon tetap lurus.
+    Di bentang samping, ujung di sisi pier transisi adalah :data:`DECK_END`, dan di sana tendon tetap lurus, atau segmen SGCW,
+    dan tendon berbelok ke angkurnya di dalam segmen itu. ``offset`` menggeser angkur di ujung dek ke dalam SGCW.
     ``z`` dari muka pelatnya: sisi bawah box untuk ``bottom``, muka atas dek untuk ``top``.
     """
     slab: Literal["bottom", "top"] = "bottom"
     start: str
     end: str
+    offset: NonNegative = 0.0                     # angkur dari ujung dek, m; hanya bila salah satu ujungnya DECK_END
 
-    @field_validator("start", "end")
-    @classmethod
-    def _known(cls, value):
-        return DECK_END if value.strip().upper() == DECK_END else _segment(value)
+    _known = field_validator("start", "end")(_span_end)
+
+    @model_validator(mode="after")
+    def _from_the_deck_end(self):
+        if self.offset and DECK_END not in (self.start, self.end):
+            raise ValueError("jarak dari ujung dek hanya untuk tendon yang berujung di ujung dek")
+        return self
 
 
 class DuctRules(Model):
@@ -370,13 +386,21 @@ class Span(Model):
     sgcw: NonNegative | None = None
     # Segmen cor SGCW dari ujung dek; yang terakhir, di sisi closure, tidak ditulis karena sisanya. Kosong = tidak dibagi.
     sgcw_segments: list[Positive] = []
+    sgcw_whole: bool = False                      # pengguna menyatakan SGCW dicor sekaligus; pembagiannya diabaikan
     balance: Literal["closure", "sgcw"] | None = None
     # Tebal di SGCW, jarak dari ujung dek; kosong = sama dengan ujung lengan.
     sgcw_web: ThicknessByDistance | None = None
     sgcw_top: ThicknessByDistance | None = None
     sgcw_bottom: ThicknessByDistance | None = None
     tendons: list[SpanTendon] = []
+    bottom_count: Annotated[int, Field(ge=1, le=60)] | None = None        # untuk generator tendon bawah: jumlah per web; kosong = yang ada
+    bottom_first: Annotated[int, Field(ge=1)] | None = None               # nomor segmen angkur tendon terpendek; kosong = satu sebelum ujung lengan
     closure_order: Annotated[int, Field(ge=1)] | None = None    # nomor sama = serempak; kosong = dari ujung ke tengah
+
+    @property
+    def sgcw_cast(self) -> list[float]:
+        """Segmen cor SGCW yang berlaku, tanpa sisanya."""
+        return [] if self.sgcw_whole else self.sgcw_segments
 
 
 # --- alinyemen ---------------------------------------------------------------------
@@ -458,7 +482,7 @@ class SegmentRules(Model):
 class CantileverPrestress(Model):
     """Taksiran tegangan efektif dan batas tegangan beton untuk M_kap kantilever."""
     fpe_ratio: Annotated[float, Field(gt=0, le=1)] = 0.6
-    tension_limit: NonNegative = 0.0              # f_t, MPa; 0 = tanpa tarik
+    tension_limit: NonNegative | None = None      # f_t, MPa; 0 = tanpa tarik, kosong = Project.early_tension
     compression_limit: Positive | None = None     # MPa, ditulis positif
 
 
@@ -497,19 +521,37 @@ class CantileverRules(Model):
     pairs_min: Annotated[int, Field(ge=0, le=6)] = 1           # diangkur di setiap segmen
     pairs_max: Annotated[int, Field(ge=1, le=6)] = 2
     odd_side: Literal["outer", "inner"] = "outer"  # sisi web untuk nomor tendon ganjil
+    anchor_places: Literal[1, 2] = 2              # 2 = angkur 1 di luar web dan 2 di dalam web; 1 = semuanya di ``odd_side``
     pitch: Positive | None = None                 # jarak mendatar as ke as; kosong = serapat yang diperlukan
     row_pitch: Positive | None = None             # jarak antar-baris, as ke as; kosong = serapat yang boleh
     outer_width: Positive | None = 2.0            # lebar flens untuk ducting dari muka luar web, m; kosong = semuanya
     inner_width: Positive | None = 2.0            # sama, dari muka dalam web ke as box
     web_gap: Positive = 0.2                       # muka web ke as ducting terdekat, m
     depth: Positive = 0.15                        # as ducting baris pertama dari muka atas dek, m
-    anchor_depth: Positive = 0.25
+    # Letak angkur di setiap sisi web: jarak dari muka web (kosong = di ducting terdekat) dan kedalaman dari muka atas dek, m.
+    outer_anchor_gap: Positive | None = None
+    outer_anchor_depth: Positive = 0.25
+    inner_anchor_gap: Positive | None = None
+    inner_anchor_depth: Positive = 0.25
 
     @model_validator(mode="after")
     def _range(self):
         if self.pairs_max < self.pairs_min:
             raise ValueError("jumlah maksimum per segmen lebih kecil dari minimum")
         return self
+
+
+class BottomRules(Model):
+    """Letak tendon bawah usulan, berlaku di semua bentang. Jumlahnya di :class:`Span`. Yang kosong ditentukan generatornya
+    (:mod:`bcat.tendon.propose_bottom`). Tinggi diukur dari sisi bawah box, m."""
+    per_segment: Literal[1, 2] | None = None      # paling banyak per web di satu segmen
+    pitch: Positive | None = None                 # jarak mendatar as ke as
+    height: Positive = 0.15                       # as ducting baris terbawah
+    web_gap: Positive = 0.2                       # muka dalam web ke as ducting terdekat
+    first_gap: Positive | None = None             # muka dalam web ke Angkur 1
+    first_height: Positive | None = None
+    second_gap: Positive | None = None            # sama untuk Angkur 2, yang dipakai bila ada dua tendon di satu segmen
+    second_height: Positive | None = None
 
 
 # --- material ----------------------------------------------------------------------
@@ -968,6 +1010,7 @@ class Project(Model):
     prestress: CantileverPrestress = CantileverPrestress()
     checks: StressChecks = StressChecks()
     tendon_rules: CantileverRules = CantileverRules()
+    bottom_rules: BottomRules = BottomRules()
     materials: Materials = Materials()
     ducts: DuctRules = DuctRules()
     modelling: Modelling = Modelling()
@@ -975,6 +1018,18 @@ class Project(Model):
     stages: StageRules = StageRules()
     loads: LoadSettings | None = None             # kosong = model tanpa beban layan
     midas: MidasFiles = MidasFiles()
+
+    @property
+    def early_tension(self) -> float:
+        """Batas tarik saat tendon baru ditarik, MPa: 0,25 akar f'ci (AASHTO LRFD 2020 Ps. 5.9.2.3.1)."""
+        return self.checks.stressing_tension * math.sqrt(self.checks.early_strength * self.materials.box.fc)
+
+    @property
+    def limits(self) -> CantileverPrestress:
+        """:attr:`prestress` dengan batas tarik yang berlaku."""
+        if self.prestress.tension_limit is not None:
+            return self.prestress
+        return self.prestress.model_copy(update={"tension_limit": self.early_tension})
 
     @property
     def tendon_force(self) -> float:

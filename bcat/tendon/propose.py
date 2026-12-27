@@ -29,8 +29,7 @@ from bcat.segmentation.layout import TOL, Layout, build_layout
 from bcat.segmentation.profile import DeckSections, crossfall, web_face
 from bcat.tendon.capacity import Joint, duct_depths, stress_issues, tendon_joints
 from bcat.tendon.duct_check import STEPS, duct_issues, nearest
-from bcat.tendon.geometry import _round_profile
-from bcat.tendon.plan import DeckSurface, build_plan, rounded, tendon_path
+from bcat.tendon.plan import Bend, DeckSurface, build_plan, duct_at, keep_stressing, tendon_path
 
 STEEL = 7850.0                    # kg/m3
 #: Jarak as ke as ducting yang dicoba lebih dulu bila jaraknya otomatis, m.
@@ -114,7 +113,7 @@ class _Demand:
         self.count, self.stages = count, arm.stages
         area, inertia, self.ct = (np.array([getattr(r.props, k) for r in arm.rows]) for k in ("area", "inertia", "ct"))
         self.kern = inertia / (area * self.ct)
-        self.free = project.prestress.tension_limit * 1000 * inertia / self.ct       # momen yang ditahan f_t
+        self.free = project.limits.tension_limit * 1000 * inertia / self.ct       # momen yang ditahan f_t
         self.pair = 2 * project.tendon_force
         self.moment, self.stage = np.full((count, count), -np.inf), np.zeros((count, count), dtype=int)
         for k, s in enumerate(arm.stages):
@@ -315,9 +314,9 @@ class _Room:
             if t.kind != "top" or t.side != "R":
                 continue
             for sign in (-1, 1):
-                y, depth = (np.interp(pier.station + sign * self.at, *rounded(t, k), np.nan, np.nan) for k in (0, 1))
-                if not np.isnan(y).all():
-                    out.append((y, depth))
+                x = pier.station + sign * self.at
+                if (inside := (x >= t.start) & (x <= t.end)).any():
+                    out.append(tuple(np.where(inside, duct_at(t, k, x), np.nan) for k in (0, 1)))
         return out
 
     def _cover(self, places: list[Place]) -> None:
@@ -339,8 +338,8 @@ class _Room:
         key = last, k, duct, anchor, radius
         if key not in self._shapes:
             a, b = self.joints[last], self.joints[last + 1]
-            points = _round_profile([(-b, anchor), (-a, duct), (a, duct), (b, anchor)], radius)
-            self._shapes[key] = np.interp(self.at, *zip(*points), right=np.nan)
+            bend = Bend.between(a, b, anchor - duct, radius)
+            self._shapes[key] = np.where(self.at <= b, duct + bend.at(self.at), np.nan)
         return self._shapes[key]
 
     def _free(self, y: np.ndarray, depth: np.ndarray, placed: list[tuple[np.ndarray, np.ndarray]]) -> int | None:
@@ -403,20 +402,27 @@ class _Room:
         """Jarak dari as pier tempat selimutnya mulai kurang; tak hingga bila cukup sampai ujung lengan."""
         return self._reach[place]
 
+    def anchor(self, side: str) -> tuple[float | None, float]:
+        """Jarak angkur dari muka web (kosong = di ducting terdekat) dan kedalamannya di satu sisi web."""
+        r = self.rules
+        return (r.outer_anchor_gap, r.outer_anchor_depth) if side == "outer" else (r.inner_anchor_gap, r.inner_anchor_depth)
+
     def _tries(self, last: int, side: str, row: list[Place], pitch: float) -> Iterator[tuple[Place, Place, float]]:
         """(ducting, angkur, geseran angkur) di satu baris, menurut urutan yang disukai.
 
-        Angkurnya di tempat terdekat ke web dan tidak lebih dangkal dari barisnya, jadi belokan
+        Angkurnya di letak angkur sisi web itu dan tidak lebih dangkal dari barisnya, jadi belokan
         tendon baris bawah tidak memotong baris di atasnya."""
         first, away, (low, high) = row[0], 1 if side == "outer" else -1, self._range()
-        depth = self.rules.anchor_depth if first[1] == self.rules.depth else max(self.rules.anchor_depth, first[1])
+        gap, depth = self.anchor(side)
+        near = first[0] if gap is None else (self.outer if side == "outer" else self.inner) + away * gap
+        depth = depth if first[1] == self.rules.depth else max(depth, first[1])
         for shift in range(SHIFTS):
-            anchor = round(first[0] + away * shift * pitch, 3), depth
+            anchor = round(near + away * shift * pitch, 3), depth
             if not low <= anchor[0] <= high:
                 break
             for duct in row:
                 if self._reach[duct] > self.joints[last] + TOL:
-                    yield duct, duct if duct == first and not shift else anchor, shift * pitch
+                    yield duct, duct if duct == first and gap is None and not shift else anchor, shift * pitch
 
     def _web_tries(self) -> Iterator[tuple[Place, Place, float]]:
         _, section, _ = self.sections[0]
@@ -455,7 +461,8 @@ class _Room:
         """Letak semua tendon. ``anchors`` = (nomor ruas, radius) menurut nomor tendon, dari yang terpendek.
         Hasilnya: tendon yang terpasang, yang tidak mendapat tempat, dan catatan. Tanpa ``whole``,
         daftar yang tidak mendapat tempat hanya berisi satu tendon."""
-        odd, even = self.rules.odd_side, OTHER[self.rules.odd_side]
+        odd = self.rules.odd_side
+        even = odd if self.rules.anchor_places == 1 else OTHER[odd]
         split = _Split(self.slots(pitch), [None if not last else odd if n % 2 else even
                                             for n, (last, _) in enumerate(anchors, 1)])
         found: list[tuple[Place, Place, float] | None] = []
@@ -557,7 +564,7 @@ def _solve(case: _Case) -> Proposal:
             return Arrangement(pairs, tuple(tendons), pitch, weight, missing=tuple(missing), notes=tuple(notes))
         joints = tendon_joints(project, pier, arm, tendons)
         return Arrangement(pairs, tuple(tendons), pitch, weight, tuple(joints), notes=tuple(notes), problems=tuple(
-            f"{i.where}: {i.message}" for i in stress_issues(pier.id, joints, project.prestress)))
+            f"{i.where}: {i.message}" for i in stress_issues(pier.id, joints, project.limits)))
 
     def good(a: Arrangement) -> bool:
         return a.fits and not a.problems and a.weakest.reserve >= goal - 1e-6
@@ -719,7 +726,8 @@ def rearrange(project: Project, pier_id: str) -> list[CantileverTendon]:
     pier, layout = project.main_pier(pier_id), build_layout(project)
     if failure := _ready(project, pier, layout):
         raise ValueError(failure)
-    rows = sorted(((segment_index(t.segment), t.radius) for t in pier.cantilever), key=lambda row: row[0])
+    old = sorted(pier.cantilever, key=lambda t: segment_index(t.segment))
+    rows = [(segment_index(t.segment), t.radius) for t in old]
     if gone := [segment_name(k) for k, _ in rows if k > len(pier.segments)]:
         raise ValueError(f"{gone[0]} tidak ada di {pier.id}")
     room = _Room(project, layout, pier)
@@ -729,4 +737,4 @@ def rearrange(project: Project, pier_id: str) -> list[CantileverTendon]:
     if missing:
         raise ValueError(f"{', '.join(missing)} tidak mendapat tempat dengan jarak ducting {num(pitch)} m; "
                          "letak tendon tidak diubah")
-    return tendons
+    return keep_stressing(old, tendons)

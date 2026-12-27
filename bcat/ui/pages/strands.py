@@ -63,8 +63,8 @@ def _along(r: Results, found: Strands) -> None:
                 here = found.deck.stress[k]
                 c.metric(name, f"{c.show(float(np.nanmin(here)), 0)}–{c.show(float(np.nanmax(here)), 0)} MPa", "terkecil sampai terbesar")
             c.metric("Taksiran di halaman Tendon", f"{c.show(guess, 0)} MPa", f"{num(r.project.prestress.fpe_ratio)} × fpu")
-        ui.echart(charts.deck_chart(lines, [(p.id, p.station) for p in r.project.piers], "fpe (MPa)", " MPa", 0,
-                                    ("Taksiran", guess), shell.dark())).classes("w-full h-80").mark("grafik-fpe")
+        c.chart(charts.deck_chart(lines, [(p.id, p.station) for p in r.project.piers], "fpe (MPa)", " MPa", 0, ("Taksiran", guess), shell.dark()),
+                "f_pe sepanjang jembatan", "h-80").mark("grafik-fpe")
         ui.label("Garis putus di tempat yang tidak dilewati tendon. Nilainya naik turun karena jumlah tendon yang lewat berbeda di setiap "
                  "sambungan.").classes("teks-bantu")
 

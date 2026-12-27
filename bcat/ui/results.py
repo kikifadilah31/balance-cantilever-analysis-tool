@@ -23,6 +23,7 @@ from bcat.fem.cantilever import Cantilever, build_cantilever
 from bcat.fem.midas.mct_writer import mct_issues, name_issues
 from bcat.fem.model import BridgeModel
 from bcat.fem.stage_check import stage_issues
+from bcat.fem.stage_items import active_elements
 from bcat.fem.stage_marks import StageMark, stage_marks
 from bcat.fem.substructure import STABILIZER
 from bcat.fem.superstructure import build_materials, deck_stations
@@ -50,6 +51,7 @@ from bcat.tendon.plan import DeckSurface, TendonPlan, build_plan, tendon_path, u
 from bcat.tendon.propose import Blocking, blocking
 from bcat.tendon.propose import Proposal as TendonProposal
 from bcat.tendon.propose import propose as propose_tendons
+from bcat.tendon.propose_bottom import BottomProposal, propose_bottom
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -114,6 +116,7 @@ class Results:
         self._proposals: dict[str, Proposal] = {}
         self._capacities: dict[str, ArmCapacity] = {}
         self._tendon_proposals: dict[str, TendonProposal] = {}
+        self._bottom_proposals: dict[int, BottomProposal] = {}
         self._blocking: dict[str, Blocking | None] = {}
         self._sgcw: dict[int, list[SgcwRow]] = {}
         self._strands: tuple[ModelForces, tuple[Strands | None, list[Issue]]] | None = None
@@ -205,6 +208,12 @@ class Results:
                                                      lambda text: TendonProposal(failure=text))
         return self._tendon_proposals[pier_id]
 
+    def bottom_proposal(self, span: int) -> BottomProposal:
+        """Usulan tendon bawah satu bentang, menurut jumlah yang diisi."""
+        if span not in self._bottom_proposals:
+            self._bottom_proposals[span] = _guard(lambda: propose_bottom(self.project, span), lambda text: BottomProposal(failure=text))
+        return self._bottom_proposals[span]
+
     def blocking(self, pier_id: str) -> Blocking | None:
         """Tendon atas bentang yang membuat baris atas usulan tidak penuh."""
         if pier_id not in self._blocking:
@@ -250,6 +259,11 @@ class Results:
         """Boundary dan beban di setiap stage model; kosong bila modelnya belum ada."""
         model = self.model
         return _guard(lambda: stage_marks(self.project, model), lambda text: []) if model else []
+
+    @cached_property
+    def active_elements(self) -> list[dict[int, str]]:
+        """Elemen yang aktif di setiap stage model; kosong bila modelnya belum ada."""
+        return active_elements(self.model) if self.model else []
 
     # -- beban -----------------------------------------------------------------------
 

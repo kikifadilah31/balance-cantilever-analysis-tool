@@ -231,7 +231,7 @@ def _sgcw_blocks(project: Project, i: int, check: SpanCheck, out: Layout) -> lis
     Panjang SGCW mengikuti lengan. Bila segmennya tidak muat lagi, SGCW-nya satu ruas utuh dulu dengan
     peringatan (:func:`bcat.segmentation.sgcw.sgcw_issues`), supaya kantilever dan tendonnya tetap bisa dihitung.
     """
-    total, own = check.sgcw, project.spans[i].sgcw_segments
+    total, own = check.sgcw, project.spans[i].sgcw_cast
     if math.fsum(own) > total - TOL:
         own = []
     cuts = [0.0, *(math.fsum(own[:k]) for k in range(1, len(own) + 1)), total]

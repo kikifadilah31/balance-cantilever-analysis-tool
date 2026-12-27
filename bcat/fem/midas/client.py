@@ -3,8 +3,8 @@
 Disalin dari ``core/midas_fpe.py`` generator lama, lalu ditambah metode untuk menulis data dan membaca hasil.
 Tegangan tendon dibaca di :mod:`bcat.fem.midas.results`, dengan satu permintaan untuk semua tendon.
 
-MAPI-Key tidak pernah ditulis ke mana pun: datang dari pemanggil, variabel
-lingkungan ``MIDAS_MAPI_KEY``, atau registry Civil NX (Apps > Connect).
+MAPI-Key tidak pernah ditulis ke mana pun: datang dari pemanggil, isian pengguna (:func:`use_connection`, hanya di
+memori), variabel lingkungan ``MIDAS_MAPI_KEY``, atau registry Civil NX (Apps > Connect).
 """
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ REQUEST_UNIT = {"FORCE": "N", "DIST": "mm"}        # tegangan menjadi MPa
 CHUNK_BYTES = 300_000
 #: Keadaan akhir satu stage. Stage berdurasi 0 hari hanya punya satu langkah, yang lain dua; yang tidak ada diabaikan Civil NX.
 LAST_STEPS = "001(last)", "002(last)"
+#: Alamat server MIDAS yang ditulis Civil NX sendiri di registry.
+SERVER = "https://moa-engineers.midasit.com:443/civil"
 CONNECT = "Buka Civil NX beserta satu model, lalu klik Apps > Connect."
 
 
@@ -57,11 +59,49 @@ def registry_connection(country: str | None = None) -> tuple[str, str] | None:
     return None
 
 
+#: Sambungan isian pengguna, ``(alamat, MAPI-Key)``. Hilang saat aplikasi ditutup.
+_typed: tuple[str, str] | None = None
+
+
+def server_address(text: str) -> str:
+    """Alamat yang siap dipakai. Hanya ``https``, supaya MAPI-Key tidak terkirim tanpa sandi."""
+    text = text.strip() or SERVER
+    parts = urllib.parse.urlsplit(text if "://" in text else f"https://{text}")
+    try:
+        port = parts.port
+    except ValueError:
+        raise MidasError("Nomor port di alamat server tidak benar.") from None
+    if parts.scheme != "https":
+        raise MidasError("Alamat server harus diawali https://, supaya MAPI-Key terkirim dengan sandi.")
+    if not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment or re.search(r"\s", text):
+        raise MidasError(f"Alamat server tidak benar. Contoh: {SERVER}")
+    return f"https://{parts.hostname}{f':{port}' if port else ''}{parts.path.rstrip('/') or '/civil'}"
+
+
+def use_connection(base_url: str = "", key: str = "") -> None:
+    """Pakai sambungan ini di semua permintaan berikutnya. Tanpa ``key``: kembali ke yang terbaca otomatis."""
+    global _typed
+    _typed = (server_address(base_url), key) if key else None
+
+
+def typed_server() -> str | None:
+    """Alamat sambungan isian pengguna; ``None`` bila memakai yang otomatis."""
+    return _typed[0] if _typed else None
+
+
+def found_connection() -> bool:
+    """Sambungan otomatis tersedia, dari variabel lingkungan atau registry."""
+    known = os.environ.get("MIDAS_BASE_URL"), os.environ.get("MIDAS_MAPI_KEY")
+    return all(known) or registry_connection(os.environ.get("MIDAS_COUNTRY")) is not None
+
+
 class Midas:
     """Klien API: baca dan tulis ``/db/<tabel>``, perintah ``/doc``, dan tabel hasil ``/post/TABLE``."""
 
     def __init__(self, base_url: str | None = None, key: str | None = None,
                  timeout: float = 300.0):
+        if not base_url and not key and _typed:
+            base_url, key = _typed
         base_url = base_url or os.environ.get("MIDAS_BASE_URL")
         key = key or os.environ.get("MIDAS_MAPI_KEY")
         if not (base_url and key):
@@ -70,13 +110,14 @@ class Midas:
                 base_url, key = base_url or reg[0], key or reg[1]
         if not (base_url and key):
             raise MidasError(f"Civil NX belum tersambung. {CONNECT}")
+        if not re.fullmatch(r"[!-~]+", key):      # pustaka HTTP akan menolaknya dengan menuliskan kuncinya
+            raise MidasError("MAPI-Key hanya boleh berisi huruf, angka, dan tanda baca biasa, tanpa spasi.")
         self.base_url, self._key, self.timeout = base_url.rstrip("/"), key, timeout
 
     def _send(self, method: str, url: str, body: bytes | None, timeout: float | None = None) -> tuple[int, str]:
         timeout = timeout or self.timeout
-        req = urllib.request.Request(url, data=body, method=method,
-                                     headers={"MAPI-Key": self._key,
-                                              "Content-Type": "application/json"})
+        req = urllib.request.Request(url, data=body, method=method, headers={"Content-Type": "application/json"})
+        req.add_unredirected_header("MAPI-Key", self._key)      # tidak ikut bila server mengalihkan ke alamat lain
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, r.read().decode("utf-8", "replace")
@@ -100,6 +141,7 @@ class Midas:
         content = {"Assign": assign} if assign is not None else {"Argument": argument} if argument is not None else None
         body = json.dumps(content).encode("utf-8") if content is not None else None
         status, text = self._send(method, f"{self.base_url}/{endpoint.lstrip('/')}", body, timeout)
+        text = text.replace(self._key, "(MAPI-Key)")
         if status in (502, 503, 504):             # penghubungnya berhenti menunggu Civil NX
             raise NoAnswer(f"{method} {endpoint}: server MIDAS tidak mendapat jawaban dari Civil NX (HTTP {status}). {CONNECT}")
         try:

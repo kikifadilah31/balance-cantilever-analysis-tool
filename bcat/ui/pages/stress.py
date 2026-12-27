@@ -212,7 +212,7 @@ def _detail(r: Results, segment: Segment, title: str) -> None:
         c.rich(f"{title} {c.show(f.demand)} MPa, batasnya {c.show(f.limit)} MPa: "
                + (f"tersisa {c.show(f.reserve)} MPa." if f.ok else f"terlampaui {c.show(-f.reserve)} MPa.")
                + f" Penyebabnya {f.cause}, di sta {num(f.station, 2)}, {f.place} (elemen {f.element} ujung {f.end}).", "text-sm").mark("uraian")
-    c.drawing(stress_drawings.stress_section(e))
+    c.drawing(stress_drawings.stress_section(e), f"Titik yang dicek di stasiun {num(f.station, 2)}, {f.place}")
     c.section_title("Batas")
     for text in _limit_text(e, r.project.checks):
         c.rich(text, "text-sm")
@@ -315,7 +315,8 @@ def _overview(r: Results, checked: Checked, choices: dict[State, list[Kind]], ch
         chart = charts.stress_chart(LINES.get(kind, FIBRES), chart_runs(rows, found), [(s.name, s.start, s.end) for s in rows], picked.name,
                                     [(p.id, p.station) for p in r.project.piers], {"tension": "Tarik (MPa)", "compression": "Tekan (MPa)"}.get(
                                         kind, "Principal tarik (MPa)"), shell.dark())
-        ui.echart(chart, on_click=lambda e: pick(e.name) if e.component_type == "markArea" else None).classes("w-full h-80").mark("grafik-tegangan")
+        c.chart(chart, f"{'' if kind == 'principal' else 'Tegangan '}{KINDS[kind]}, {STATES[chosen][0]}", "h-80",
+                lambda e: pick(e.name) if e.component_type == "markArea" else None).mark("grafik-tegangan")
         words = {"tension": "Nilai negatif berarti serat itu tertekan. ", "compression": "Nilai negatif berarti serat itu tertarik. "}.get(
             kind, "Garis putus di bagian pejal, yang webnya tidak dicek. ")
         ui.label(words + "Setiap titik menampilkan stage atau kombinasi yang paling dekat dengan batasnya. Klik satu segmen untuk "

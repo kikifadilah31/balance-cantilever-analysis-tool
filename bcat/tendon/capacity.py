@@ -12,7 +12,6 @@ bawahnya bisa tertarik. Batasnya selama siklus itu batas transfer di sambungan, 
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -22,10 +21,6 @@ from bcat.project.model import CantileverPrestress, CantileverTendon, MainPier, 
 from bcat.segmentation.check import ArmCheck, SegmentRow, Stage
 from bcat.segmentation.issues import Issue, error, num, warning
 from bcat.segmentation.profile import crossfall
-
-#: Kekuatan beton saat tendon ditarik terhadap f'c.
-EARLY = 0.7
-
 
 @dataclass(frozen=True)
 class Peak:
@@ -79,13 +74,14 @@ def duct_depths(project: Project, pier: MainPier, tendons: Sequence[CantileverTe
 
 def cycle_limit(project: Project) -> float:
     """Batas tarik serat bawah selama siklus segmen, MPa."""
-    return max(project.prestress.tension_limit, 0.25 * math.sqrt(EARLY * project.materials.box.fc))
+    return max(project.limits.tension_limit, project.early_tension)
 
 
 def evaluate(rows: Sequence[SegmentRow], stages: Sequence[Stage], anchors: Sequence[int], depths: np.ndarray,
              prestress: CantileverPrestress, force: float | np.ndarray, cycle: float | None = None) -> list[Joint]:
     """Hitungan murni. ``anchors`` = nomor urut ruas angkur setiap tendon, ``depths`` seperti
-    :func:`duct_depths`, ``force`` = gaya efektif satu tendon, sama di semua tempat atau ``[tahap, potongan]``,
+    :func:`duct_depths`, ``prestress`` = ``Project.limits``, ``force`` = gaya efektif satu tendon, sama di semua tempat atau
+    ``[tahap, potongan]``,
     ``cycle`` = :func:`cycle_limit`."""
     count = len(rows)
     a, inertia, ct, cb = (np.array([getattr(r.props, k) for r in rows]) for k in ("area", "inertia", "ct", "cb"))
@@ -154,7 +150,7 @@ def tendon_joints(project: Project, pier: MainPier, arm: ArmCheck,
     pairs = [t for t in tendons if segment_index(t.segment) < len(arm.rows)]
     depths = duct_depths(project, pier, pairs, [r.s0 for r in arm.rows])
     return evaluate(arm.rows, arm.stages, np.repeat([segment_index(t.segment) for t in pairs], 2),
-                    np.repeat(depths, 2, axis=1), project.prestress, project.tendon_force if force is None else force,
+                    np.repeat(depths, 2, axis=1), project.limits, project.tendon_force if force is None else force,
                     cycle_limit(project))
 
 
@@ -166,4 +162,4 @@ def check_capacity(project: Project, pier_id: str, arm: ArmCheck) -> ArmCapacity
     if not pier.cantilever:
         return ArmCapacity(issues=[warning(pier.id, "Belum ada tendon kantilever; M_kap tidak dihitung.")])
     joints = tendon_joints(project, pier, arm, pier.cantilever)
-    return ArmCapacity(joints, stress_issues(pier.id, joints, project.prestress))
+    return ArmCapacity(joints, stress_issues(pier.id, joints, project.limits))

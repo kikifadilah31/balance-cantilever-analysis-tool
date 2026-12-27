@@ -72,8 +72,8 @@ def sgcw_rows(sections: DeckSections, span: int) -> list[SgcwRow]:
 def sgcw_issues(project: Project, layout: Layout) -> list[Issue]:
     out = []
     for i, span in enumerate(layout.spans):
-        blocks, own = sgcw_blocks(layout, i), project.spans[i].sgcw_segments
-        if not blocks:
+        blocks, own = sgcw_blocks(layout, i), project.spans[i].sgcw_cast
+        if not blocks or project.spans[i].sgcw_whole:
             continue
         *others, last = [b.length for b in blocks]
         if own and not others:

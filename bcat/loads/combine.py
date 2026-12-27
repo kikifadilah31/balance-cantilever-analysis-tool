@@ -120,7 +120,13 @@ def _input(s: CombinationSettings, base: Proyek, cases: dict[str, LoadCaseConfig
         "eta": eta, "load_cases": cases, "opsi_kombinasi": options, "matriks_faktor": overrides,
         "gempa": Gempa(rasio_ortogonal=s.orthogonal, ekspansi_tanda=s.signs, target=targets)})
     sni.ganti_mode_prategang("total" if s.prestress == "total" else "terpisah")
+    sni.load_cases["PR"].nama = load_label(s, "PR")
     return sni
+
+
+def load_label(settings: CombinationSettings, code: str) -> str:
+    """Nama beban di layar dan di kombinasi. ``PR`` hanya prategang primer selama sekundernya terpisah."""
+    return "PR_PRIMER" if code == "PR" and settings.prestress != "total" else code
 
 
 class Cell(NamedTuple):

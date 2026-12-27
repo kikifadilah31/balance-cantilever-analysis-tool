@@ -23,7 +23,7 @@ LINE_KINDS = {"Straight": "Lurus", "Arc": "Busur", "Clothoid": "Clothoid",
 
 
 def legend(items: list[tuple[str, str]]) -> None:
-    with ui.row().classes("gap-x-4 gap-y-1"):
+    with ui.row().classes("keterangan-warna gap-x-4 gap-y-1"):
         for name, color in items:
             with ui.row().classes("items-center gap-1.5 no-wrap"):
                 ui.element("div").style(f"width:14px;height:14px;border-radius:3px;background:{color};"
@@ -159,7 +159,8 @@ def _notation() -> None:
             ui.toggle(mains, value=state["pier"], on_change=pick).props(
                 'no-caps unelevated padding="2px 12px"').mark("pilih-notasi")
         with ui.element("div").classes("gambar-lebar"):
-            c.drawing(drawings.pier_table_view(SESSION.project, SESSION.results.sections, state["pier"]))
+            c.drawing(drawings.pier_table_view(SESSION.project, SESSION.results.sections, state["pier"]),
+                      f"Notasi pier table {SESSION.project.piers[state['pier']].id}")
         ui.label("Inti = bagian tengah pier table di atas kolom, tinggi box tetap. SGPT = bagian di kiri dan kanan "
                  "inti, sampai awal SG01. Panjang SGPT diisi untuk satu sisi; sisi lainnya sama.").classes("teks-bantu")
 
@@ -291,28 +292,30 @@ def _alignment() -> None:
         picture(drawings.alignment_plan)
 
     c.live(plan)
-    with ui.element("div").classes("grid w-full gap-x-8 gap-y-6").style(
-            "grid-template-columns: repeat(auto-fit, minmax(min(100%, 580px), 1fr))"):
-        with ui.column().classes("gap-2 min-w-0"):
-            c.section_title("Horizontal")
+    with ui.column().classes("gap-2 min-w-0 w-full"):
+        c.section_title("Horizontal")
+        with ui.row().classes("gap-x-4 gap-y-1"):
             c.number("Stasiun awal", "alignment.start_station", unit="m", optional=True, empty="ujung dek",
                      hint="Kosong = ujung dek").classes("w-44")
             c.number("Arah awal", "alignment.start_heading", unit="°",
                      hint="Sudut jalan di stasiun awal terhadap sumbu X model, positif ke kiri").classes("w-44")
-            _rows("alignment.horizontal", ["Jenis", "Panjang|m", "Radius awal|m", "Radius akhir|m"],
-                  [("kind", lambda path: c.choice("", path, LINE_KINDS).classes("w-36")),
-                   ("length", _number_cell), ("radius_start", _number_cell), ("radius_end", _number_cell)],
-                  horizontal, "Elemen", "Dek lurus.", left=1)
-            ui.label("Radius negatif = belok kiri bila melihat ke stasiun naik. "
-                     "Nol = lurus, misalnya di ujung clothoid.").classes("teks-bantu")
-        with ui.column().classes("gap-2 min-w-0"):
-            c.section_title("Vertikal")
-            _rows("alignment.vertical", ["Stasiun PVI|m", "Elevasi|m", "Panjang lengkung|m"],
-                  [("station", _number_cell), ("elevation", _number_cell), ("curve_length", _number_cell)],
-                  lambda p: VerticalPoint(station=next_station(p.alignment.vertical),
-                                          elevation=p.alignment.vertical[-1].elevation
-                                          if p.alignment.vertical else 0.0),
-                  "Titik", "Dek datar.")
+        _rows("alignment.horizontal", ["Jenis", "Panjang|m", "Radius awal|m", "Radius akhir|m"],
+              [("kind", lambda path: c.choice("", path, LINE_KINDS).classes("w-36")),
+               ("length", _number_cell), ("radius_start", _number_cell), ("radius_end", _number_cell)],
+              horizontal, "Elemen", "Dek lurus.", left=1)
+        ui.label("Radius negatif = belok kiri bila melihat ke stasiun naik. "
+                 "Nol = lurus, misalnya di ujung clothoid.").classes("teks-bantu")
+    with ui.column().classes("gap-2 min-w-0 w-full"):
+        c.section_title("Vertikal")
+        c.live(lambda: picture(drawings.grade_view))
+        _rows("alignment.vertical", ["Stasiun titik|m", "Elevasi|m", "Panjang lengkung|m"],
+              [("station", _number_cell), ("elevation", _number_cell), ("curve_length", _number_cell)],
+              lambda p: VerticalPoint(station=next_station(p.alignment.vertical),
+                                      elevation=p.alignment.vertical[-1].elevation
+                                      if p.alignment.vertical else 0.0),
+              "Titik", "Dek datar.")
+        ui.label("Titik = pertemuan dua kelandaian (PVI). Isi paling sedikit dua titik; gambarnya muncul di atas tabel ini. Titik "
+                 "pertama dan terakhir tidak punya lengkung.").classes("teks-bantu")
     with ui.column().classes("gap-2 min-w-0 w-full"):
         c.section_title("Superelevasi")
         c.live(lambda: picture(drawings.crossfall_view))

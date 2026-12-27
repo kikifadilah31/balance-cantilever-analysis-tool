@@ -86,8 +86,8 @@ def deck_stations(model: BridgeModel, elements: Iterable[Element]) -> np.ndarray
 def fingerprint(model: BridgeModel, section_format: str) -> str:
     """Sidik isi model yang menentukan gayanya. Kombinasi tidak ikut, karena tidak mengubah gaya setiap beban."""
     def plain(value: Any) -> Any:
-        if is_dataclass(value):
-            return [getattr(value, f.name) for f in fields(value)]
+        if is_dataclass(value):                   # yang ditambahkan belakangan hanya ikut bila diisi, supaya hasil lama tetap dikenali
+            return [getattr(value, f.name) for f in fields(value) if not f.metadata.get("later") or getattr(value, f.name) != f.default]
         if isinstance(value, np.ndarray):
             return value.tolist()
         if isinstance(value, np.generic):

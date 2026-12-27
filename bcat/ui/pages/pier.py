@@ -74,7 +74,7 @@ def _drawing(i: int) -> None:
     # Alinyemen yang sedang diisi tidak mengubah bentuk pier, jadi gambarnya tetap ada.
     if not any(issue.level == "error" and issue.where != "Alinyemen" for issue in (*r.layout.issues, *r.section_issues)):
         with ui.element("div").classes("gambar-lebar max-w-[960px]"):
-            c.drawing(drawings.pier_views(r.project, r.sections, i))
+            c.drawing(drawings.pier_views(r.project, r.sections, i), f"Tampak pier {r.project.piers[i].id}")
     else:
         ui.label("Tersedia setelah tata letak dan penampang benar.").classes("teks-sub")
 

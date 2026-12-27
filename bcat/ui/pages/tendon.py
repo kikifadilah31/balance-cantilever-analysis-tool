@@ -9,13 +9,14 @@ import numpy as np
 from nicegui import ui
 
 from bcat.project import edit
-from bcat.project.model import (DECK_END, CantileverTendon, MainPier, Project, SpanTendon, segment_index,
+from bcat.project.model import (DECK_END, SGCW, CantileverTendon, MainPier, Project, SpanTendon, Stressing, segment_index,
                                 segment_name)
 from bcat.segmentation.issues import num
 from bcat.segmentation.layout import TOL
 from bcat.tendon.duct_check import DuctIssue
-from bcat.tendon.plan import DeckTendon, anchor_names, path_length, unanchored
+from bcat.tendon.plan import DeckTendon, anchor_names, keep_stressing, path_length, unanchored
 from bcat.tendon.propose import Arrangement, Proposal, rearrange, shift_top_tendons
+from bcat.tendon.propose_bottom import BottomProposal, bottom_count, propose_bottom, use_bottom
 from bcat.ui import charts, drawings, files, shell
 from bcat.ui import components as c
 from bcat.ui.pages.layout import legend
@@ -24,6 +25,11 @@ from bcat.ui.state import SESSION, get_path
 SLABS = {"bottom": "Bawah", "top": "Atas"}
 SHOWN = 12                        # temuan ducting yang langsung terlihat
 END_NAME = "Ujung dek"
+STRESSING: dict[Stressing, str] = {"both": "Keduanya", "start": "Awal", "end": "Akhir"}
+#: Ujung tarik semua tendon sekaligus: tulisan, lalu yang bernomor ganjil dan genap.
+PATTERNS: tuple[tuple[str, Stressing, Stressing], ...] = (
+    ("Semua dari kedua ujung", "both", "both"), ("Semua dari ujung awal", "start", "start"), ("Semua dari ujung akhir", "end", "end"),
+    ("Ganjil dari awal, genap dari akhir", "start", "end"), ("Ganjil dari akhir, genap dari awal", "end", "start"))
 
 
 # --- bagian yang dipilih ----------------------------------------------------------------
@@ -78,7 +84,7 @@ def _drawing(scope: str, show: Callable[[DuctIssue], None]) -> None:
     kinds = [k for k in drawings.TENDON_NAME if any(t.kind == k for t in shown)]
     region, clashes = _region(scope), r.clashes
     c.drawing(drawings.tendon_layout(r.sections, r.tendons.tendons, r.paths, r.surface, region,
-                                     {t.label for t in shown}, _zone(scope), clashes)).on(
+                                     {t.label for t in shown}, _zone(scope), clashes), f"Letak tendon {_name(scope)}").on(
         "click", lambda e: show(clashes[int(e.args) - 1]),
         js_handler="(e) => { const g = e.target.closest('[data-temuan]'); if (g) emit(g.dataset.temuan); }")
     with ui.row().classes("items-center gap-4"):
@@ -90,6 +96,12 @@ def _drawing(scope: str, show: Callable[[DuctIssue], None]) -> None:
             ui.label("Lingkaran bernomor: temuan di Cek ducting. Klik untuk melihatnya dari dekat.").classes("teks-bantu")
 
 
+def _name(scope: str) -> str:
+    """Nama bagian yang dipilih: P2 atau S01."""
+    i = int(scope[1:])
+    return SESSION.project.piers[i].id if scope[0] == "p" else f"S{i + 1:02d}"
+
+
 def _schematic(scope: str) -> None:
     r = SESSION.results
     if not r.tendons.tendons:
@@ -97,9 +109,11 @@ def _schematic(scope: str) -> None:
         return
     with ui.element("div").classes("gambar-lebar"):
         c.drawing(drawings.tendon_schematic(SESSION.project, r.sections, r.tendons.tendons,
-                                            {t.label for t in _shown(scope)}))
-    legend([(drawings.TENDON_NAME[k], drawings.TENDON_COLOR[k]) for k in drawings.TENDON_NAME
-            if any(t.kind == k for t in r.tendons.tendons)])
+                                            {t.label for t in _shown(scope)}), f"Skematik tendon {_name(scope)}")
+    with ui.row().classes("items-center gap-4"):
+        legend([(drawings.TENDON_NAME[k], drawings.TENDON_COLOR[k]) for k in drawings.TENDON_NAME
+                if any(t.kind == k for t in r.tendons.tendons)])
+        ui.label("Segitiga: ujung yang ditarik. Garis tegak saja: ujung mati.").classes("teks-bantu")
 
 
 def _zone(scope: str) -> tuple[float, float] | None:
@@ -145,7 +159,8 @@ def _findings(state: dict[str, Any], show: Callable[[DuctIssue], None]) -> None:
         with right:
             section = r.sections.at(chosen.station, chosen.side)
             c.drawing(drawings.duct_detail(section, chosen, r.tendons.tendons, r.paths,
-                                           SESSION.project.materials.tendon.duct))
+                                           SESSION.project.materials.tendon.duct),
+                      f"Temuan ducting {chosen.where} di stasiun {num(chosen.station, 2)}")
             side = next(t.side for t in r.tendons.tendons if t.name == chosen.tendons[0])
             ui.label(f"Temuan {clashes.index(chosen) + 1} dari dekat: potongan di stasiun {num(chosen.station, 2)}, sisi "
                      f"{'kiri' if side == 'L' else 'kanan'}, menurut skala.").classes("teks-bantu")
@@ -207,7 +222,8 @@ def _section(state: dict[str, Any], scope: str) -> Callable[[float], None]:
                         "teks-bantu")
         c.drawing(drawings.duct_section(r.sections.at(station), station, r.tendons.tendons, r.paths,
                                         SESSION.project.materials.tendon.duct,
-                                        _zone(scope) if region[0] <= station <= region[1] else None, clash))
+                                        _zone(scope) if region[0] <= station <= region[1] else None, clash),
+                  f"Letak ducting di stasiun {num(station, 2)}")
         legend([(drawings.TENDON_NAME[k], drawings.TENDON_COLOR[k]) for k in drawings.TENDON_NAME])
 
     box = ui.input("Stasiun", value=c.format_number(place[scope]), suffix="m").props(
@@ -255,7 +271,9 @@ def _proposal_rules(pier: int) -> None:
                  hint="Ruang untuk beban mati tambahan, beban hidup, dan rangkak, yang belum dihitung di sini. "
                       "1,15 dari proyek contoh, bukan dari peraturan")
         c.number("f_pe / f_pu", "prestress.fpe_ratio", unit="%", factor=100)
-        c.number("Batas tarik", "prestress.tension_limit", unit="MPa", hint="0 = tanpa tarik. Selama siklus segmen, serat bawah dibatasi 0,25 √f'ci")
+        c.number("Batas tarik", "prestress.tension_limit", unit="MPa", optional=True, empty=f"{num(SESSION.project.early_tension, 2)} (otomatis)",
+                 hint="Kosong = 0,25 √f'ci, batas saat tendon baru ditarik (AASHTO Ps. 5.9.2.3.1). 0 = tanpa tarik. Selama siklus "
+                      "segmen, serat bawah selalu dibatasi 0,25 √f'ci")
         c.number("Batas tekan", "prestress.compression_limit", unit="MPa", optional=True, empty="tidak dicek",
                  hint="Ditulis positif. Kosong = tekan tidak diperiksa")
     c.live_label(force, "teks-bantu")
@@ -270,8 +288,6 @@ def _proposal_rules(pier: int) -> None:
     c.live_label(count, "teks-bantu")
     c.section_title("Letak ducting")
     with c.fields(175):
-        c.choice("Nomor tendon ganjil", "tendon_rules.odd_side", {"outer": "Luar web", "inner": "Dalam web"},
-                 hint="Nomor genap di sisi lainnya")
         c.number("Jarak antar-ducting", "tendon_rules.pitch", unit="m", optional=True, empty="otomatis",
                  hint="Mendatar dalam satu baris, as ke as. Kosong = 0,20 m, lalu dirapatkan bila perlu")
         c.number("Jarak antar-baris", "tendon_rules.row_pitch", unit="m", optional=True, empty="otomatis",
@@ -283,10 +299,36 @@ def _proposal_rules(pier: int) -> None:
                  hint="Lebarnya dari muka dalam web ke arah as box, sampai tepi ducting terjauh. Kosong = sampai as box")
         c.number("Muka web ke as ducting", "tendon_rules.web_gap", unit="m", hint="Ducting yang terdekat")
         c.number("Kedalaman baris pertama", "tendon_rules.depth", unit="m", hint="As ducting dari muka atas dek")
-        c.number("Kedalaman angkur", "tendon_rules.anchor_depth", unit="m",
-                 hint="Tendon baris bawah diangkur sedalam barisnya bila barisnya lebih dalam")
     c.live(lambda: _guide(pier), "w-full gap-1")
     c.live_label(zone, "teks-bantu")
+    c.section_title("Letak angkur")
+    c.live(lambda: _anchor_picture(pier), "w-full gap-1")
+    with c.fields(200):
+        c.choice("Jumlah angkur per web", "tendon_rules.anchor_places", {2: "2, luar dan dalam", 1: "1, satu sisi web"},
+                 hint="Banyaknya letak angkur yang berbeda di setiap web")
+        c.choice("Tendon ganjil ke", "tendon_rules.odd_side", {"outer": "Angkur 1, luar web", "inner": "Angkur 2, dalam web"},
+                 hint="Yang genap ke angkur lainnya. Dengan 1 angkur, semua tendon ke sini. Ductingnya di sisi web yang sama")
+    with c.fields(200):
+        for number, side, where in ((1, "outer", "luar"), (2, "inner", "dalam")):
+            c.number(f"Angkur {number}, dari muka web", f"tendon_rules.{side}_anchor_gap", unit="m", optional=True, empty="otomatis",
+                     hint=f"Mendatar, dari muka {where} web ke as angkur. Kosong = di ducting yang terdekat ke web")
+            c.number(f"Angkur {number}, kedalaman", f"tendon_rules.{side}_anchor_depth", unit="m",
+                     hint="Dari muka atas dek ke as angkur. Tendon baris bawah diangkur sedalam barisnya bila barisnya lebih dalam")
+
+
+def _anchor_picture(pier: int) -> None:
+    """Letak kedua angkur di pier ini, dan tendon usulan yang memakainya."""
+    p, r = SESSION.project, SESSION.results
+    data, found = p.piers[pier], r.tendon_proposal(p.piers[pier].id)
+    if found.zone is None:
+        return
+    section = r.sections.builder.flat(r.sections.at(data.station).dims)
+    with ui.element("div").classes("gambar-lebar"):
+        c.drawing(drawings.anchor_guide(section, p.tendon_rules, p.materials.tendon.duct, found.chosen.tendons if found.chosen else ()),
+                  f"Letak angkur tendon kantilever {data.id}")
+    legend([("Angkur", "color-mix(in srgb, var(--seri-2) 35%, var(--beton))"),
+            ("Ducting usulan", "color-mix(in srgb, var(--seri-1) 25%, var(--beton))")])
+    ui.label("Web kiri, dilihat di ujung segmen, menurut skala. Web kanan cerminannya. Tendon di SGPT diangkur di dalam web.").classes("teks-bantu")
 
 
 def _guide(pier: int) -> None:
@@ -298,7 +340,7 @@ def _guide(pier: int) -> None:
     section = r.sections.builder.flat(r.sections.at(data.station).dims)
     with ui.element("div").classes("gambar-lebar"):
         c.drawing(drawings.duct_guide(section, p.tendon_rules, p.materials.tendon.duct, found.zone, found.places,
-                                      found.chosen.tendons if found.chosen else ()))
+                                      found.chosen.tendons if found.chosen else ()), f"Letak ducting tendon kantilever {data.id}")
     legend([("Flens untuk ducting", "color-mix(in srgb, var(--seri-1) 25%, var(--beton))"),
             ("Ducting usulan", "var(--seri-1)"), ("Tempat yang masih kosong", "var(--permukaan)")])
     ui.label(f"Separuh kiri penampang di {data.id}, menurut skala. Ukurannya mengikuti isian di atas.").classes("teks-bantu")
@@ -333,12 +375,13 @@ def _blocked(pier_id: str) -> None:
 
 def _use(pier: int, found: Arrangement, small: bool = False) -> None:
     data = SESSION.project.piers[pier]
-    if tuple(data.cantilever) == found.tendons:
+    wanted = keep_stressing(data.cantilever, found.tendons)       # ujung tarik yang sudah dipilih tidak ikut berubah
+    if data.cantilever == wanted:
         ui.label("Dipakai").classes("teks-sub")
         return
 
     def change(p: Project) -> None:
-        p.piers[pier].cantilever = [t.model_copy() for t in found.tendons]
+        p.piers[pier].cantilever = wanted
 
     def use() -> None:
         c.attempt(change, f"Tendon kantilever {data.id} diganti")
@@ -416,7 +459,7 @@ def _steps(found: Proposal) -> None:
 
 def _capacity(pier: int) -> None:
     data, r = SESSION.project.piers[pier], SESSION.results
-    found, limits = r.capacity(data.id), SESSION.project.prestress
+    found, limits = r.capacity(data.id), SESSION.project.limits
     if not found.joints:
         if found.issues:
             c.issue_list(found.issues)
@@ -426,7 +469,7 @@ def _capacity(pier: int) -> None:
     if missing := unanchored(data):
         c.issue_list(missing)
     c.issue_list(found.issues, "M_kap melebihi momen di semua potongan dan semua tahap.")
-    ui.echart(charts.capacity_chart(r.arm(data.id).rows, found.joints, shell.dark())).classes("w-full h-72")
+    c.chart(charts.capacity_chart(r.arm(data.id).rows, found.joints, shell.dark()), f"Kapasitas momen kantilever {data.id}", "h-72")
     joints, fc = found.joints, limits.compression_limit
 
     def wrong(row: int, column: int) -> bool:
@@ -446,6 +489,117 @@ def _capacity(pier: int) -> None:
         "teks-bantu")
 
 
+# --- usulan tendon bawah --------------------------------------------------------------------
+
+def _middle_spans(span: int) -> list[int]:
+    """Bentang tengah lain, yang kedua ujungnya kantilever."""
+    piers = SESSION.project.piers
+    middle = [i for i in range(len(piers) - 1) if isinstance(piers[i], MainPier) and isinstance(piers[i + 1], MainPier)]
+    return [i for i in middle if i != span] if span in middle else []
+
+
+def _bottom_rules(span: int) -> None:
+    p = SESSION.project
+    arms = [len(x.segments) for x in p.piers[span:span + 2] if isinstance(x, MainPier)]
+    last = min(arms, default=0)
+    names = {None: f"Otomatis ({segment_name(max(last - 1, 1))})"} | {k: segment_name(k) for k in range(last, 0, -1)}
+
+    def write(q: Project, value: int | None) -> None:
+        q.spans[span].bottom_count = value
+    with c.fields(200):
+        c.number("Jumlah per web", None, unit="per web", integer=True, optional=True, empty="isi jumlahnya",
+                 read=lambda q: bottom_count(q, span) or None, write=write,
+                 hint="Tendon bawah di satu web. Jumlah di kedua web dua kalinya. Kosong = sebanyak di tabel").mark("jumlah-bawah")
+        c.choice("Maks. per segmen", "bottom_rules.per_segment", {None: "Otomatis", 1: "1 per web", 2: "2 per web"},
+                 hint="Otomatis = 1 selama semua angkurnya di luar seperlima lengan yang terdekat ke pier, selebihnya 2")
+        c.choice("Segmen angkur pertama", f"spans.{span}.bottom_first", names, hint="Tendon terpendek. Berikutnya makin panjang ke arah pier")
+    c.section_title("Letak ducting dan angkur")
+    c.live(lambda: _bottom_picture(span), "w-full gap-1")
+    with c.fields(200):
+        c.number("Jarak antar-ducting", "bottom_rules.pitch", unit="m", optional=True, empty="otomatis",
+                 hint="Mendatar, as ke as. Kosong = 0,20 m, lalu dirapatkan bila perlu")
+        c.number("Tinggi ducting", "bottom_rules.height", unit="m", hint="Dari sisi bawah box ke as ducting baris terbawah")
+        c.number("Muka web ke as ducting", "bottom_rules.web_gap", unit="m", hint="Ducting yang terdekat")
+    with c.fields(200):
+        for number, name in ((1, "first"), (2, "second")):
+            where = "ke as angkur. Kosong = 0,30 m" if number == 1 else "ke as angkur. Kosong = 0,50 m dari Angkur 1"
+            c.number(f"Angkur {number}, dari muka web", f"bottom_rules.{name}_gap", unit="m", optional=True, empty="otomatis",
+                     hint=f"Mendatar, dari muka dalam web {where}" + (". Dipakai bila ada dua tendon di satu segmen" if number == 2 else ""))
+            c.number(f"Angkur {number}, tinggi", f"bottom_rules.{name}_height", unit="m", optional=True, empty="otomatis",
+                     hint="Dari sisi bawah box ke as angkur. Kosong = 0,20 m di atas pelat bawah, paling rendah 0,75 m")
+    ui.label("Letak ini berlaku untuk usulan di semua bentang. Jumlah dan segmen pertamanya sendiri-sendiri.").classes("teks-bantu")
+
+
+def _bottom_picture(span: int) -> None:
+    p, r = SESSION.project, SESSION.results
+    found = r.bottom_proposal(span)
+    if found.failure:
+        return
+    first = found.laid[0]
+    station, side = (first.straight[0], "before") if first.start != first.straight[0] else (first.straight[1], "after")
+    section = r.sections.builder.flat(r.sections.hollow(station, side).dims)
+    with ui.element("div").classes("gambar-lebar"):
+        c.drawing(drawings.bottom_guide(section, p.bottom_rules, p.materials.tendon.duct, found), f"Letak tendon bawah usulan S{span + 1:02d}")
+    legend([("Ducting usulan", "color-mix(in srgb, var(--seri-2) 35%, var(--beton))"),
+            ("Angkur", "color-mix(in srgb, var(--seri-1) 30%, var(--beton))")])
+    ui.label("Web kiri di segmen angkur tendon terpendek, menurut skala. Web kanan cerminannya. Angka di ducting = nomor tendon.").classes(
+        "teks-bantu")
+    trial = p.model_copy(update={"spans": [s.model_copy() for s in p.spans]})
+    use_bottom(trial, span, found.tendons)
+    c.drawing(drawings.tendon_schematic(trial, r.sections, found.laid, {t.label for t in found.laid}, span),
+              f"Skematik tendon bawah usulan S{span + 1:02d}")
+
+
+def _bottom_proposal(span: int) -> None:
+    p, found = SESSION.project, SESSION.results.bottom_proposal(span)
+    if found.failure:
+        with ui.row().classes("items-start gap-2 no-wrap"):
+            ui.icon("info" if not bottom_count(p, span) else "cancel", color="primary" if not bottom_count(p, span) else "negative",
+                    size="xs").classes("mt-0.5")
+            c.rich(found.failure, "text-sm")
+        return
+    n, ends = len(found.tendons), [(t.start, t.end) for t in (found.tendons[0], found.tendons[-1])]
+    where = [" dan ".join(dict.fromkeys(e for e in pair if e != DECK_END)) for pair in ends]
+    others = _middle_spans(span)
+    with ui.row().classes("w-full items-center gap-3 py-1"):
+        with ui.column().classes("flex-1 gap-0 min-w-[260px]"):
+            ui.label(f"{n} tendon per web, {2 * n} tendon di kedua web").classes("text-sm font-medium angka")
+            ui.label(f"Diangkur di {where[0]}" + (f" sampai {where[1]}" if where[1] != where[0] else "")
+                     + f". Ducting berjarak {num(found.pitch)} m dalam {found.rows} baris, semuanya muat dan tanpa temuan ducting.").classes(
+                         "teks-bantu")
+        trial = p.model_copy(update={"spans": [s.model_copy() for s in p.spans]})
+        use_bottom(trial, span, found.tendons)
+        if trial.spans[span].tendons == p.spans[span].tendons:
+            ui.label("Dipakai").classes("teks-sub")
+        else:
+            c.button("Pakai", "check", lambda: c.attempt(lambda q: use_bottom(q, span, found.tendons), f"Tendon bawah S{span + 1:02d} diganti")).props(
+                "dense").mark("pakai-bawah")
+        if others:
+            c.button("Pakai di semua bentang tengah", "done_all", lambda: _use_in_all([span, *others], n)).props("dense").tooltip(
+                "Jumlah dan segmen angkur pertama yang sama, disusun menurut segmen setiap bentang").mark("pakai-bawah-semua")
+
+
+def _use_in_all(spans: list[int], count: int) -> None:
+    first = SESSION.project.spans[spans[0]].bottom_first
+    failed: list[str] = []
+
+    def change(q: Project) -> None:
+        for i in spans:
+            q.spans[i].bottom_count, q.spans[i].bottom_first = count, first
+        for i in spans:
+            found: BottomProposal = propose_bottom(q, i)
+            if found.failure:
+                failed.append(f"S{i + 1:02d}: {found.failure}")
+            else:
+                use_bottom(q, i, found.tendons)
+    names = [f"S{i + 1:02d}" for i in sorted(spans)]
+    client = ui.context.client
+    if c.attempt(change) and client:
+        with client:
+            ui.notify(f"Tendon bawah {', '.join(names)} diganti." if not failed else "Tidak semua bentang bisa disusun. " + " ".join(failed),
+                      position="bottom-right", multi_line=True, timeout=12000 if failed else 5000, type="warning" if failed else None)
+
+
 # --- tabel ----------------------------------------------------------------------------------
 
 def _anchors(pier: int, current: str) -> dict[str, str]:
@@ -454,14 +608,23 @@ def _anchors(pier: int, current: str) -> dict[str, str]:
     return {n: n for n in names} | ({} if current in names else {current: f"{current} (tidak ada)"})
 
 
-def _end_choice(path: str, name: str, pier: int, row: SpanTendon) -> None:
+def _end_choice(path: str, name: str, pier: int, row: SpanTendon) -> ui.select:
     current = getattr(row, name)
     if isinstance(SESSION.project.piers[pier], MainPier):
         options = _anchors(pier, current)
         options = {k: (END_NAME if k == DECK_END else v) for k, v in options.items()}
     else:
-        options = {DECK_END: END_NAME} | ({} if current == DECK_END else {current: f"{current} (tidak ada)"})
-    c.choice("", f"{path}.{name}", options, hint="Segmen angkur").classes("w-28")
+        parts = len(SESSION.project.spans[0 if pier == 0 else -1].sgcw_cast)
+        options = {DECK_END: END_NAME} | {n: n for n in (f"{SGCW}{k:02d}" for k in range(1, parts + 2 if parts else 0))}
+        options |= {} if current in options else {current: f"{current} (tidak ada)"}
+
+    def write(p: Project, value: str) -> None:
+        t = get_path(p, path)
+        if DECK_END not in (value, t.end if name == "start" else t.start):
+            t.offset = 0.0                        # hanya berlaku di ujung dek
+        setattr(t, name, value)
+    return c.choice("", None, options, hint="Segmen angkur", read=lambda p: getattr(get_path(p, path), name), write=write).classes(
+        "w-24" if DECK_END in options else "w-20").mark(f"{path}.{name}")
 
 
 def _table(scope: str) -> None:
@@ -470,9 +633,11 @@ def _table(scope: str) -> None:
     if not rows:
         ui.label("Belum ada tendon di sini.").classes("teks-sub")
         return
-    where = ["<Segmen angkur"] if cantilever else ["<Pelat", "<Dari", "<Sampai"]
-    with ui.element("div").classes("w-full rapat"), c.table(["Tendon", *where, "y ducting|m", "Kedalaman ducting|m" if cantilever else "z ducting|m",
-                  "y angkur|m", "Kedalaman angkur|m" if cantilever else "z angkur|m", "Radius|m", "Panjang|m", ""]):
+    side = not cantilever and not all(isinstance(p, MainPier) for p in SESSION.project.piers[k:k + 2])
+    where = ["<Segmen angkur"] if cantilever else ["<Pelat", "<Awal", "<Akhir", *(["Dari ujung dek|m"] if side else [])]
+    deep = "Kedalaman" if cantilever else "z"
+    with ui.element("div").classes("w-full rapat tabel-tendon"), c.table(
+            ["Tendon", *where, "y ducting|m", f"{deep} ducting|m", "y angkur|m", f"{deep} angkur|m", "Radius|m", "<Ditarik dari", "Panjang|m", ""]):
         for i, row in enumerate(rows):
             path = f"{rows_path}.{i}"
             with ui.element("tr"):
@@ -483,16 +648,24 @@ def _table(scope: str) -> None:
                         c.choice("", f"{path}.segment", _anchors(k, row.segment), hint="Segmen angkur").classes("w-32")
                 else:
                     with c.cell("kiri"):
-                        c.choice("", f"{path}.slab", SLABS, hint="Pelat").classes("w-24")
+                        c.choice("", f"{path}.slab", SLABS, hint="Pelat").classes("w-20")
                     for name, pier in (("start", k), ("end", k + 1)):
                         with c.cell("kiri"):
-                            _end_choice(path, name, pier, row)
+                            field = _end_choice(path, name, pier, row)
+                        if not isinstance(SESSION.project.piers[pier], MainPier):
+                            edge = field
+                    if side:
+                        with c.cell():
+                            c.number(path=f"{path}.offset", hint="Jarak angkur dari ujung dek. Hanya untuk tendon yang berujung di "
+                                     "ujung dek").classes("w-14").bind_enabled_from(edge, "value", lambda v: v == DECK_END)
                 for name, hint in (("y", "y ducting"), ("z", "z ducting"), ("anchor_y", "y angkur"),
                                    ("anchor_z", "z angkur"), ("radius", "Radius")):
                     optional = name.startswith("anchor")
                     with c.cell():
                         c.number(path=f"{path}.{name}", optional=optional, empty="sama" if optional else "",
-                                 hint=hint).classes("w-20")
+                                 hint=hint).classes("w-14" if side else "w-16")
+                with c.cell("kiri"):
+                    c.choice("", f"{path}.stressing", STRESSING, hint="Awal = ujung di stasiun yang lebih kecil").classes("w-24")
                 with c.cell():
                     c.live_label(lambda i=i: _length(scope, i))
                 with c.cell():
@@ -515,7 +688,7 @@ def _add(scope: str) -> None:
     k = int(scope[1:])
 
     def toward(name: str, step: int, count: int) -> str:
-        return name if name == DECK_END else segment_name(min(max(segment_index(name) + step, 0), count))
+        return name if name == DECK_END or name.startswith(SGCW) else segment_name(min(max(segment_index(name) + step, 0), count))
 
     def change(p: Project) -> None:
         rows = get_path(p, _rows_path(scope))
@@ -539,6 +712,12 @@ def _tools(scope: str) -> None:
     p, k = SESSION.project, int(scope[1:])
     rows = get_path(p, _rows_path(scope))
     c.button("Tendon", "add", lambda: _add(scope)).props("dense").mark("tambah-tendon")
+    if rows:
+        with c.button("Ditarik dari", "swap_horiz", None).props("dense").tooltip(
+                "Ujung tarik semua tendon di tabel ini. Ujung awal = di stasiun yang lebih kecil").mark("tarik-semua"), ui.menu():
+            for n, (text, odd, even) in enumerate(PATTERNS):
+                ui.menu_item(text, on_click=lambda text=text, odd=odd, even=even: c.attempt(
+                    lambda q: edit.set_stressing(get_path(q, _rows_path(scope)), odd, even), text)).mark(f"tarik-{n}")
     if scope[0] == "p":
         if rows:
             def change(q: Project) -> None:
@@ -657,6 +836,13 @@ def build() -> None:
                         "Di sisi pier setiap segmen, dengan tendon di tabel bawah, pada tahap yang M_kap/M-nya paling "
                         "kecil."):
                 c.live(lambda: _capacity(pier))
+        else:
+            span = int(scope[1:])
+            with c.card("Usulan tendon bawah", "auto_fix_high",
+                        "Isi jumlahnya saja. Segmen angkur dan letak ductingnya disusun otomatis, dan hanya tendon bawah bentang ini "
+                        "yang diganti."):
+                _bottom_rules(span)
+                c.live(lambda: _bottom_proposal(span), "w-full gap-1")
         caption = ("Satu baris = satu tendon per web, jadi dua tendon: kiri dan kanan. Tendon berjalan dari ujung segmen angkur di "
                    "DS ke ujung segmen yang sama di US. y dari as box, kedalaman dari muka atas dek."
                    if scope[0] == "p" else

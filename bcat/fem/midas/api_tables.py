@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from bcat.box.section_model import roles_of
-from bcat.fem.midas.mct_writer import (AGGREGATE, CASE_TYPE, CEMENT, COMBINATION_LIST, CREEP_NAME, DIRECTION, GRAVITY, MPA, RELAXATION,
+from bcat.fem.midas.mct_writer import (AGGREGATE, CASE_TYPE, CEMENT, COMBINATION_LIST, CREEP_NAME, DIRECTION, GRAVITY, JACKED, MPA, RELAXATION,
                                        STRAND_DB, STRENGTH_NAME, TURN, Progress, SectionFormat, SectionRow, beam_load,
                                        combination_terms, is_database_strand, is_solid, load_arms, mct_issues, native,
                                        sections_only, tip_moment)
@@ -261,8 +261,8 @@ def _tendons(model: BridgeModel) -> list[Table]:
                  for point in t.points]} for t in model.tendons)
     place = {t.name: i for i, t in enumerate(model.tendons, 1)}
     jacking = {str(place[j.tendon]): {"ITEMS": [{
-        "ID": 1, "LCNAME": j.case, "GROUP_NAME": j.group, "TENDON_NAME": j.tendon, "TYPE": "STRESS", "ORDER": "BOTH",
-        "BEGIN": j.stress * MPA, "END": j.stress * MPA, "GROUTING": 0}]} for j in model.jacking}
+        "ID": 1, "LCNAME": j.case, "GROUP_NAME": j.group, "TENDON_NAME": j.tendon, "TYPE": "STRESS", "ORDER": JACKED[j.where][0],
+        "BEGIN": JACKED[j.where][1] * j.stress * MPA, "END": JACKED[j.where][2] * j.stress * MPA, "GROUTING": 0}]} for j in model.jacking}
     return [Table("TDNT", "Tipe tendon", properties), Table("TDNA", "Lintasan tendon", profiles),
             Table("TDPL", "Prategang", jacking)]
 

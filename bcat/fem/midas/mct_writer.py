@@ -33,6 +33,8 @@ CASE_TYPE = {"dead": "D", "prestress": "PS", "construction": "CS", "superimposed
 #: Arah :class:`~bcat.fem.model.LineLoad`: tegak global, sumbu x dan y lokal elemen dek.
 DIRECTION = {"vertical": "GZ", "longitudinal": "LX", "transverse": "LY", "global_y": "GY"}
 #: Arah momen akibat :attr:`~bcat.fem.model.PointForce.ahead`.
+#: Ujung yang ditarik lebih dulu, dan bagian tegangannya di awal dan akhir tendon. Ujung yang tidak ditarik diisi 0.
+JACKED = {"both": ("BOTH", 1, 1), "start": ("BEGIN", 1, 0), "end": ("END", 0, 1)}
 TURN = {"vertical": "LY", "transverse": "LZ", "global_y": "GZ"}
 #: Pilihan *STAGE-CTRL sama dengan model acuan: stage terakhir sebagai keadaan akhir, rangkak dan susut
 #: dengan langkah waktu otomatis, kehilangan tendon dihitung. ``{}`` diisi beban yang dilaporkan terpisah.
@@ -332,8 +334,8 @@ def _case_loads(model: BridgeModel, case: str) -> list[str]:
     if jacking:
         out += ["*TDN-PRESTRESS    ; Tendon Prestress Loads",
                 "; TDN-NAME, FORCE/STRESS, JACKING, BEGIN, END, iGROUTING, GROUP",
-                *(f"   {j.tendon}, STRESS, BOTH, {fmt(j.stress * MPA, 9)}, {fmt(j.stress * MPA, 9)}, 0, {j.group}"
-                  for j in jacking), ""]
+                *(f"   {j.tendon}, STRESS, {order}, {fmt(first * j.stress * MPA, 9)}, {fmt(last * j.stress * MPA, 9)}, 0, {j.group}"
+                  for j in jacking for order, first, last in (JACKED[j.where],)), ""]
     points = [p for p in model.element_loads if p.case == case]
     static = [line for p in (*model.line_loads, *model.point_forces) if p.case == case for line in _beam_line(p)]
     if points or static:

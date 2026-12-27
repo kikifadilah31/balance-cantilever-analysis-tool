@@ -121,6 +121,7 @@ def frame(pages: dict[str, Callable[[], None]]) -> None:
         _menu()
     ui.on("bcat-simpan", lambda: files.save_project())
     ui.on("bcat-buka", files.open_project)
+    ui.on("bcat-gambar", files.save_picture)
 
     def wrap(route: str, build: Callable[[], None]) -> Callable[[], None]:
         def content() -> None:

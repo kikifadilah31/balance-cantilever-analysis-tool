@@ -30,6 +30,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
+def _n(value: float) -> str:
+    return f"{value:g}".replace(".", ",")
+
+
 @dataclass
 class VPI:
     """One Vertical Point of Intersection."""
@@ -84,33 +88,29 @@ class VerticalAlignment:
         w: list[str] = []
         n = len(self.vpis)
         if n < 2:
-            w.append("A vertical alignment needs at least 2 VPIs to define a grade.")
+            w.append("Alinyemen vertikal memerlukan paling sedikit 2 titik.")
             return w
         for i in range(n - 1):
             a, b = self.vpis[i], self.vpis[i + 1]
             if b.station <= a.station:
-                w.append(f"VPI stations must strictly increase "
-                         f"(station {b.station:g} ≤ {a.station:g}).")
+                w.append(f"Stasiun titik vertikal harus makin besar: {_n(b.station)} sesudah {_n(a.station)}.")
         # curve half-lengths must fit within each tangent (no overlap)
         for i in range(1, n - 1):
             prev, cur, nxt = self.vpis[i - 1], self.vpis[i], self.vpis[i + 1]
             back = cur.station - prev.station
             fwd = nxt.station - cur.station
             if cur.curve_length / 2.0 > back + 1e-9:
-                w.append(f"VPI at station {cur.station:g}: curve half-length "
-                         f"{cur.curve_length / 2:g} exceeds the {back:g} m tangent "
-                         "to the previous VPI.")
+                w.append(f"Titik vertikal di stasiun {_n(cur.station)}: setengah panjang lengkungnya "
+                         f"{_n(cur.curve_length / 2)} m, melebihi jarak {_n(back)} m ke titik sebelumnya.")
             if cur.curve_length / 2.0 > fwd + 1e-9:
-                w.append(f"VPI at station {cur.station:g}: curve half-length "
-                         f"{cur.curve_length / 2:g} exceeds the {fwd:g} m tangent "
-                         "to the next VPI.")
+                w.append(f"Titik vertikal di stasiun {_n(cur.station)}: setengah panjang lengkungnya "
+                         f"{_n(cur.curve_length / 2)} m, melebihi jarak {_n(fwd)} m ke titik berikutnya.")
         # adjacent curves must not overlap on the shared tangent
         for i in range(1, n - 2):
             cur, nxt = self.vpis[i], self.vpis[i + 1]
             gap = nxt.station - cur.station
             if (cur.curve_length + nxt.curve_length) / 2.0 > gap + 1e-9:
-                w.append(f"Vertical curves at stations {cur.station:g} and "
-                         f"{nxt.station:g} overlap.")
+                w.append(f"Lengkung vertikal di stasiun {_n(cur.station)} dan {_n(nxt.station)} bertumpuk.")
         return w
 
     # --- sampling -----------------------------------------------------------

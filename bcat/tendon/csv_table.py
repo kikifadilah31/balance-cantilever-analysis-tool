@@ -16,7 +16,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from bcat.project.messages import describe
-from bcat.project.model import DECK_END, CantileverTendon, MainPier, Project, SpanTendon, TransitionPier, segment_name
+from bcat.project.model import (DECK_END, SGCW, CantileverTendon, MainPier, Project, SpanTendon, Stressing, TransitionPier,
+                                segment_name)
 from bcat.segmentation.issues import parse_number
 from bcat.tendon.propose import rearrange
 
@@ -24,22 +25,32 @@ from bcat.tendon.propose import rearrange
 COLUMNS = {
     "Bagian": "P2 untuk tendon kantilever pier P2, S01 untuk tendon bentang S01.",
     "Pelat": "atas atau bawah. Hanya untuk tendon bentang.",
-    "Segmen awal": "SGPT, SG01, dan seterusnya. Tendon kantilever cukup ini saja. UJUNG = ujung dek.",
+    "Segmen awal": "SGPT, SG01, dan seterusnya. Tendon kantilever cukup ini saja. Di Side Pier: UJUNG = ujung dek, atau segmen "
+                   "SGCW, misalnya SGCW02.",
     "Segmen akhir": "Hanya untuk tendon bentang.",
     "y ducting": "Dari as box ke as ducting, m, positif. Web kanan cerminannya.",
     "z ducting": "Dari muka pelat ke as ducting, m. Bila y dan z kosong di semua baris satu pier, letaknya disusun otomatis.",
     "y angkur": "Kosong = sama dengan ducting.",
     "z angkur": "Kosong = sama dengan ducting.",
     "Radius": "Belokan ke angkur, m. Kosong = 100.",
+    "Dari ujung dek": "Jarak angkur dari ujung dek, m. Hanya untuk UJUNG. Kosong = tepat di ujung dek.",
+    "Ditarik dari": "awal, akhir, atau keduanya. Awal = ujung di stasiun yang lebih kecil. Kosong = keduanya.",
 }
 _NUMBERS = {"y ducting": "y", "z ducting": "z", "y angkur": "anchor_y", "z angkur": "anchor_z", "Radius": "radius"}
 _FIELDS = {**{field: name for name, field in _NUMBERS.items()}, "segment": "Segmen awal", "start": "Segmen awal",
-           "end": "Segmen akhir", "slab": "Pelat"}
+           "end": "Segmen akhir", "slab": "Pelat", "offset": "Dari ujung dek"}
 #: Judul lain yang artinya sama, termasuk judul tabel di layar.
 _ALIASES = {"pier": "Bagian", "bentang": "Bagian", "dari": "Segmen awal", "segmen angkur": "Segmen awal", "sampai": "Segmen akhir",
             "kedalaman ducting": "z ducting", "kedalaman angkur": "z angkur"}
 _NAMES = {name.lower(): name for name in COLUMNS} | _ALIASES
+_ENDS: dict[str, Stressing] = {"": "both", "keduanya": "both", "kedua ujung": "both", "both": "both", "awal": "start", "ujung awal": "start",
+                               "start": "start", "begin": "start", "akhir": "end", "ujung akhir": "end", "end": "end"}
+_END_NAMES: dict[Stressing, str] = {"both": "", "start": "awal", "end": "akhir"}
 _SLABS = {"atas": "top", "bawah": "bottom", "top": "top", "bottom": "bottom"}
+
+
+#: Kolom angka yang tidak boleh nol.
+_POSITIVE = ("y ducting", "z ducting", "y angkur", "z angkur")
 
 
 class TendonFileError(ValueError):
@@ -143,16 +154,22 @@ class _Row:
             return None
         if value < 0 and column.startswith("y "):
             self.fail(column, "isi jaraknya dari as box, positif. Satu baris sudah berarti web kiri dan kanan.")
-        elif value < 0 or value == 0 and column != "Radius":
-            self.fail(column, "harus lebih besar dari 0." if column != "Radius" else "paling kecil 0.")
+        elif value < 0 or value == 0 and column in _POSITIVE:
+            self.fail(column, "harus lebih besar dari 0." if column in _POSITIVE else "paling kecil 0.")
         return value
 
     def segment(self, column: str, pier: MainPier | TransitionPier) -> str:
-        """Nama segmen angkur yang ada di ``pier``; di Side Pier hanya ujung dek."""
+        """Nama segmen angkur yang ada di ``pier``; di Side Pier ujung dek atau segmen SGCW."""
         text = self.cells[column].upper()
         if isinstance(pier, TransitionPier):
-            if text not in (DECK_END, "UJUNG DEK"):
-                self.fail(column, f"di {pier.id} tendon berakhir di ujung dek. Tulis {DECK_END}.")
+            if cast := re.fullmatch(SGCW + r"(\d+)", text):
+                parts = len(self.project.spans[0 if pier is self.project.piers[0] else -1].sgcw_cast)
+                if parts and 1 <= int(cast.group(1)) <= parts + 1:
+                    return f"{SGCW}{int(cast.group(1)):02d}"
+                self.fail(column, f"{text} tidak ada" + (f" (sampai {SGCW}{parts + 1:02d})." if parts else
+                                                         f", karena SGCW-nya tidak dibagi. Tulis {DECK_END}, dan jaraknya di Dari ujung dek."))
+            elif text not in (DECK_END, "UJUNG DEK"):
+                self.fail(column, f"di {pier.id} tendon berakhir di ujung dek atau di segmen SGCW. Tulis {DECK_END}, atau misalnya SGCW02.")
             return DECK_END
         found = re.fullmatch(r"SG(\d+)", text)
         index = 0 if text == "SGPT" else int(found.group(1)) if found else -1
@@ -161,6 +178,12 @@ class _Row:
         elif index > len(pier.segments):
             self.fail(column, f"{segment_name(index)} tidak ada di {pier.id} (sampai {segment_name(len(pier.segments))}).")
         return segment_name(max(index, 0))
+
+    def stressing(self) -> Stressing:
+        text = self.cells["Ditarik dari"].lower()
+        if text not in _ENDS:
+            self.fail("Ditarik dari", "tulis awal, akhir, atau keduanya.")
+        return _ENDS.get(text, "both")
 
     def build(self, kind: Callable[..., Any], **data: Any) -> Any:
         """Tendonnya, atau ``None`` bila barisnya salah."""
@@ -181,7 +204,9 @@ def _cantilever(row: _Row, pier: MainPier, values: dict[str, float | None]) -> C
         row.fail("Segmen akhir", f"tendon kantilever simetris, jadi berakhir di segmen yang sama. Kosongkan atau ganti {end}.")
     if (slab := row.cells["Pelat"].lower()) and _SLABS.get(slab) != "top":
         row.fail("Pelat", "tendon kantilever selalu di pelat atas.")
-    return row.build(CantileverTendon, segment=segment, **values)
+    if row.cells["Dari ujung dek"]:
+        row.fail("Dari ujung dek", "hanya untuk tendon bentang samping. Kosongkan.")
+    return row.build(CantileverTendon, segment=segment, stressing=row.stressing(), **values)
 
 
 def _span(row: _Row, span: int, values: dict[str, float | None]) -> SpanTendon | None:
@@ -189,7 +214,11 @@ def _span(row: _Row, span: int, values: dict[str, float | None]) -> SpanTendon |
     if slab is None:
         row.fail("Pelat", "tulis atas atau bawah.")
     start, end = (row.segment(column, row.project.piers[span + k]) for k, column in enumerate(("Segmen awal", "Segmen akhir")))
-    return row.build(SpanTendon, slab=slab, start=start, end=end, **values)
+    text = row.cells["Dari ujung dek"]
+    offset = row.number("Dari ujung dek") if text not in ("", "0") else None
+    if offset and not row.wrong and DECK_END not in (start, end):
+        row.fail("Dari ujung dek", f"hanya untuk tendon yang berujung di {DECK_END}. Kosongkan.")
+    return row.build(SpanTendon, slab=slab, start=start, end=end, offset=offset, stressing=row.stressing(), **values)
 
 
 def read_tendons(project: Project, text: str) -> TendonFile:
@@ -277,11 +306,11 @@ def write_tendons(project: Project, mark: str = ",", decimal: str = ".") -> str:
         return [show(getattr(t, field)) for field in _NUMBERS.values()]
 
     mains = [p for p in project.piers if isinstance(p, MainPier)]
-    rows = [[p.id, "", t.segment, "", *shape(t)] for p in mains for t in p.cantilever]
+    rows = [[p.id, "", t.segment, "", *shape(t), "", _END_NAMES[t.stressing]] for p in mains for t in p.cantilever]
     slabs = {"top": "atas", "bottom": "bawah"}
-    rows += [[f"S{i + 1:02d}", slabs[t.slab], t.start, t.end, *shape(t)] for i, s in enumerate(project.spans) for t in s.tendons]
+    rows += [[f"S{i + 1:02d}", slabs[t.slab], t.start, t.end, *shape(t), show(t.offset or None), _END_NAMES[t.stressing]] for i, s in enumerate(project.spans) for t in s.tendons]
     if not rows:
-        rows = [[p.id, "", segment_name(k)] + [""] * 6 for p in mains for k in range(len(p.segments) + 1)]
+        rows = [[p.id, "", segment_name(k)] + [""] * (len(COLUMNS) - 3) for p in mains for k in range(len(p.segments) + 1)]
     out = io.StringIO()
     writer = csv.writer(out, delimiter=mark, lineterminator="\r\n")
     writer.writerows([list(COLUMNS), *rows])

@@ -35,7 +35,7 @@ def add_tendons(model: BridgeModel, project: Project, plan: TendonPlan, surface:
         points = tendon_path(t, surface)
         points[:, 0] -= t.start
         model.tendons.append(Tendon(t.name, name, elements, points))
-        model.jacking.append(Jacking(PRESTRESS, t.group, t.name, strand.jacking_stress))
+        model.jacking.append(Jacking(PRESTRESS, t.group, t.name, strand.jacking_stress, t.stressing))
 
 
 def build_model(project: Project, layout: Layout | None = None, sections: DeckSections | None = None,

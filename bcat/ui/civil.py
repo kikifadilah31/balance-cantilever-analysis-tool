@@ -12,12 +12,13 @@ from typing import Any, NamedTuple
 from nicegui import run, ui
 
 from bcat.analysis import store
-from bcat.fem.midas import sender
+from bcat.fem.midas import client, sender
 from bcat.fem.midas.client import Midas, MidasError
 from bcat.fem.midas.mct_writer import mct_issues
 from bcat.fem.model import BridgeModel
 from bcat.segmentation.issues import Issue
 from bcat.tendon.plan import unanchored
+from bcat.ui import components as c
 from bcat.ui import files
 from bcat.ui.results import Results, model_key
 from bcat.ui.state import SESSION
@@ -166,6 +167,77 @@ async def work(owner: str, ready: Callable[[], bool], deliver: Callable[[], Awai
 
 
 # --- sambungan dan cadangan ---------------------------------------------------------------
+
+#: Detik menunggu jawaban saat MAPI-Key diperiksa.
+CHECK_WAIT = 20.0
+
+
+def connection() -> None:
+    """Sambungan yang dipakai, dan isiannya bila yang otomatis tidak terbaca. MAPI-Key hanya di memori aplikasi ini."""
+    own = client.typed_server()
+    found = own is not None or client.found_connection()
+
+    async def use() -> None:
+        key.error = server.error = None
+        if ACTIVITY.owner:
+            key.error = "Tunggu sampai pekerjaan dengan Civil NX selesai."
+            return
+        typed = "".join((key.value or "").split())
+        try:
+            address = client.server_address(server.value or "")
+        except MidasError as exc:
+            server.error = str(exc)
+            return
+        if not typed:
+            key.error = "Wajib diisi."
+            return
+        button.disable()
+        note.set_text("Memeriksa sambungannya")
+        try:
+            version = await run.io_bound(lambda: Midas(address, typed, CHECK_WAIT).version())
+        except MidasError as exc:
+            note.set_text("")
+            key.error = f"Belum bisa dipakai. {exc} Periksa juga MAPI-Key dan alamat servernya."
+            return
+        finally:
+            button.enable()
+        client.use_connection(address, typed)
+        ui.notify(f"Tersambung ke {version or 'Civil NX'}", type="positive", position="bottom-right")
+        body.refresh()
+
+    def forget() -> None:
+        client.use_connection()
+        body.refresh()
+
+    @ui.refreshable
+    def body() -> None:
+        nonlocal key, server, button, note
+        now = client.typed_server()
+        box.set_text("Sambungan: MAPI-Key yang Anda isi" if now else "Sambungan: otomatis dari Civil NX di komputer ini"
+                     if client.found_connection() else "Sambungan: Civil NX di komputer ini belum terbaca")
+        if now:
+            ui.label(f"Dipakai untuk semua pengiriman dan analisis, lewat {now}, sampai aplikasi ini ditutup. "
+                     "MAPI-Key tidak disimpan di file mana pun.").classes("text-sm")
+            c.button("Kembali ke otomatis", "undo", forget).mark("lupakan-kunci")
+            return
+        ui.label("Biasanya terbaca sendiri sesudah Apps > Connect. Bila tidak, misalnya karena Civil NX berjalan di komputer "
+                 "lain, salin MAPI-Key dan alamat server dari jendela API Settings di Civil NX.").classes("text-sm")
+        with ui.element("div").classes("grid w-full gap-x-4 gap-y-1").style(
+                "grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr))"):
+            # Bukan jenis password, supaya peramban tidak menawarkan menyimpannya.
+            key = ui.input("MAPI-Key").props('autocomplete=off spellcheck=false input-style="-webkit-text-security:disc"').mark("mapi-key")
+            server = ui.input("Alamat server").props(
+                f'stack-label placeholder="{client.SERVER}" autocomplete=off spellcheck=false').mark("alamat-server")
+        with ui.row().classes("items-center gap-3"):
+            button = c.button("Pakai", "link", use).mark("pakai-kunci")
+            note = ui.label().classes("teks-bantu")
+        ui.label("MAPI-Key hanya diingat selama aplikasi ini terbuka, dan tidak ditulis ke file proyek.").classes("teks-bantu")
+
+    key = server = button = note = None
+    with ui.expansion(value=not found).props("dense").classes("w-full text-sm").mark("sambungan") as box:
+        with ui.column().classes("w-full gap-2 pt-1"):
+            body()
+
 
 def connect() -> tuple[Midas, str, dict[str, int]]:
     api = Midas()

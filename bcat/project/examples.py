@@ -68,6 +68,7 @@ def _bridge(name: str, notes: str, spans: Sequence[float], piers: Sequence[_Pier
     p = Project()
     p.info.name, p.info.notes, p.traveller.capacity = name, notes, traveller
     p.materials.strand.jacking_ratio, p.tendon_rules.reserve = JACKING, reserve
+    p.prestress.tension_limit = 0.0               # desain yang dianalisis di Civil NX memakai batas tanpa tarik
     if section is not None:
         p.section = section
     edit.build_from_spans(p, spans)
@@ -130,7 +131,7 @@ def _wide_deck() -> Project:
 def _long_span() -> Project:
     return _bridge("Contoh bentang panjang", "100 + 176 + 100 m dengan Double Pier setinggi 40 m.", (100, 176, 100),
                    [_Pier("twin_wall", 40.0, 2.0, 6.0), _Pier("twin_wall", 40.0, 2.0, 6.0)], depth=(10.0, 3.6, 1.4), traveller=250,
-                   ends=25.0, middle=16, side=(5, 2), sgcw=3)
+                   ends=25.0, middle=14, side=(5, 2), sgcw=3)
 
 
 def _four_spans() -> Project:

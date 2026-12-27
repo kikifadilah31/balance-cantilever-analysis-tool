@@ -9,18 +9,21 @@ boleh berubah tanpa mengubah data tendon.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypeVar
 
 import numpy as np
 
-from bcat.project.model import (DECK_END, CantileverTendon, MainPier, Project, SpanTendon, segment_index,
+from bcat.project.model import (DECK_END, SGCW, CantileverTendon, MainPier, Project, SpanTendon, Stressing, segment_index,
                                 segment_name)
-from bcat.segmentation.issues import Issue, error, joined, warning
-from bcat.segmentation.layout import TOL, Block, Layout
+from bcat.segmentation.issues import Issue, error, joined, num, warning
+from bcat.segmentation.layout import TOL, Layout
 from bcat.segmentation.profile import DeckSections, crossfall
-from bcat.tendon.geometry import _MIN_SEG_3D, _decimate_3d, _round_profile
+from bcat.segmentation.sgcw import sgcw_blocks
 
+_Pair = TypeVar("_Pair", CantileverTendon, SpanTendon)
 SIDES: tuple[tuple[Literal["L", "R"], int], ...] = (("L", -1), ("R", 1))
 
 
@@ -38,6 +41,7 @@ class DeckTendon:
     depth: float                  # as ducting dari muka pelatnya
     anchors: tuple[tuple[float, float], tuple[float, float]]    # (y, depth) di start dan end
     radius: float
+    stressing: Stressing = "both"
 
     @property
     def curved(self) -> bool:
@@ -60,18 +64,22 @@ class TendonPlan:
 
 # --- letak -------------------------------------------------------------------------
 
+#: Panjang paling pendek untuk berbelok ke angkur yang jaraknya diisi bebas, m.
+BEND = 2.0
+#: Stasiun angkur, dan stasiun tempat bagian lurusnya mulai. Sama = tendon lurus sampai angkurnya.
+End = tuple[float, float]
+
+
 def _pair(row: CantileverTendon | SpanTendon, name: str, suffix: str, label: str, group: str, kind,
-          first: Block | float, last: Block | float) -> list[DeckTendon]:
-    """Kedua sisi satu pasang. Ujungnya segmen angkur, atau stasiun bila tendon lurus sampai di sana."""
-    start, a = (first.start, first.end) if isinstance(first, Block) else (first, first)
-    b, end = (last.start, last.end) if isinstance(last, Block) else (last, last)
+          first: End, last: End) -> list[DeckTendon]:
+    """Kedua sisi satu pasang."""
+    (start, a), (end, b) = first, last
     out = []
     for side, sign in SIDES:
         duct, anchor = (sign * row.y, row.z), (sign * row.anchor[0], row.anchor[1])
         out.append(DeckTendon(
             f"{name}_{side}{suffix}", label, group, kind, side, start, (a, b), end, *duct,
-            (anchor if isinstance(first, Block) else duct, anchor if isinstance(last, Block) else duct),
-            row.radius))
+            (duct if start == a else anchor, duct if end == b else anchor), row.radius, row.stressing))
     return out
 
 
@@ -82,12 +90,38 @@ def _cantilever(project: Project, i: int, blocks: dict, out: TendonPlan) -> None
         ds, us = blocks.get((i, "DS", index)), blocks.get((i, "US", index))
         if index == 0 and ds is None:             # pier table tanpa ujung: angkur di muka inti
             core = blocks[i, None, 0]
-            ds, us = core.start, core.end
-        if ds is None:
+            first, last = (core.start, core.start), (core.end, core.end)
+        elif ds is None:
             out.issues.append(error(label, f"{row.segment} tidak ada di {pier.id}."))
             continue
+        else:
+            first, last = (ds.start, ds.end), (us.end, us.start)
         out.tendons += _pair(row, f"{b}_{pier.code}_T{n:02d}", f"_{row.segment}", label,
-                             f"{b}_{pier.code}_PT_{row.segment}", "cantilever", ds, us)
+                             f"{b}_{pier.code}_PT_{row.segment}", "cantilever", first, last)
+
+
+def deck_end_anchor(layout: Layout, span: int, left: bool, target: str, offset: float) -> End | str:
+    """Angkur di sisi pier transisi satu bentang samping, atau sebabnya tidak bisa. ``left``: ujung dek di stasiun kecil.
+
+    Di segmen SGCW tendon berbelok di dalam segmen itu. Dari jarak ``offset``, belokannya selesai di batas ruas pertama yang
+    paling sedikit :data:`BEND` dari angkurnya."""
+    parts = sgcw_blocks(layout, span)
+    ways = [(b.start, b.end) if left else (b.end, b.start) for b in parts]
+    if target != DECK_END:
+        k = int(target.removeprefix(SGCW)) if target.startswith(SGCW) else 0
+        if not k:
+            return f"harus di ujung dek atau di segmen SGCW; tidak ada {target} di sisi itu."
+        if parts and not parts[0].index:
+            return f"di {target}, padahal SGCW-nya tidak dibagi. Pilih ujung dek, lalu isi jaraknya."
+        return ways[k - 1] if k <= len(ways) else f"di {target}, padahal SGCW-nya hanya {len(ways)} segmen."
+    edge = layout.deck_start if left else layout.deck_end
+    if not offset:
+        return edge, edge
+    at = round(edge + offset if left else edge - offset, 9)
+    if parts and abs(at - edge) < abs(ways[-1][1] - edge) - TOL:
+        ends = sorted((b.end if left else b.start for b in layout.blocks), key=lambda s: abs(s - edge))
+        return at, next(s for s in ends if abs(s - edge) >= offset + BEND - TOL)
+    return f"berjarak {num(offset)} m dari ujung dek, melewati SGCW {num(sum(b.length for b in parts))} m."
 
 
 def _span(project: Project, i: int, layout: Layout, blocks: dict, out: TendonPlan) -> None:
@@ -96,23 +130,23 @@ def _span(project: Project, i: int, layout: Layout, blocks: dict, out: TendonPla
     for row in project.spans[i].tendons:
         count[row.slab] += 1
         code = f"{'B' if row.slab == 'bottom' else 'T'}{count[row.slab]:02d}"
-        ends: list[Block | float] = []
-        for pier, side, target, edge in ((i, "US", row.start, layout.deck_start),
-                                         (i + 1, "DS", row.end, layout.deck_end)):
+        ends: list[End] = []
+        for pier, side, target in ((i, "US", row.start), (i + 1, "DS", row.end)):
             data = project.piers[pier]
             if not isinstance(data, MainPier):
-                if target == DECK_END:
-                    ends.append(edge)
+                found = deck_end_anchor(layout, i, side == "US", target, row.offset)
+                if isinstance(found, str):
+                    out.issues.append(error(f"{name} {code}", f"Ujung di {data.id} {found}"))
                 else:
-                    out.issues.append(error(f"{name} {code}", f"Ujung di {data.id} harus di ujung dek; "
-                                                              f"tidak ada {target} di sisi itu."))
-            elif target == DECK_END:
+                    ends.append(found)
+            elif target == DECK_END or target.startswith(SGCW):
                 out.issues.append(error(f"{name} {code}", f"Pilih segmen angkur di {data.id}; "
-                                                          "ujung dek tidak ada di sisi itu."))
+                                                          f"{'ujung dek' if target == DECK_END else target} tidak ada di sisi itu."))
             elif (pier, side, segment_index(target)) not in blocks:
                 out.issues.append(error(f"{name} {code}", f"{target} tidak ada di {data.id}."))
             else:
-                ends.append(blocks[pier, side, segment_index(target)])
+                block = blocks[pier, side, segment_index(target)]
+                ends.append((block.start, block.end) if side == "US" else (block.end, block.start))
         if len(ends) == 2:
             out.tendons += _pair(row, f"{b}_{name}_{code}", "", f"{name} {code}", f"{b}_PT_{name}",
                                  row.slab, *ends)
@@ -148,6 +182,14 @@ def unanchored(pier: MainPier) -> list[Issue]:
     return [warning(pier.id, f"{joined(names)} belum punya tendon, jadi tidak ada stage stressing sesudah dicor.")]
 
 
+def keep_stressing(old: Sequence[_Pair], new: Sequence[_Pair]) -> list[_Pair]:
+    """``new`` dengan ujung tarik menurut susunan ``old``. Tendon tambahannya meneruskan pola berselang-seling yang ada."""
+    ends: list[Stressing] = [t.stressing for t in old]
+    while ends and len(ends) < len(new):
+        ends.append(ends[-2] if len(ends) > 1 else ends[-1])
+    return [t.model_copy(update={"stressing": end}) for t, end in zip(new, ends or [t.stressing for t in new])]
+
+
 def anchor_names(project: Project, pier: int) -> list[str]:
     """Pilihan segmen angkur di satu pier utama."""
     return [segment_name(i) for i in range(len(project.piers[pier].segments) + 1)]
@@ -173,27 +215,79 @@ class DeckSurface:
         return np.abs(y) * fall
 
 
-def rounded(t: DeckTendon, k: int) -> tuple[list[float], list[float]]:
-    """Titik y (``k`` = 0) atau kedalaman (``k`` = 1) dengan busur di kedua belokan."""
+#: Jarak titik di belokan ke angkur, m. Busur yang pendek mendapat paling sedikit :data:`ARC_POINTS` titik, selama jaraknya
+#: tidak di bawah :data:`FINEST`.
+SPACING, ARC_POINTS, FINEST = 0.5, 4, 0.1
+
+
+@dataclass(frozen=True)
+class Bend:
+    """Belokan dari bagian lurus ducting ke satu angkur: busur yang menyinggung ducting, lalu garis lurus ke angkurnya."""
+    corner: float                 # stasiun tempat bagian lurus ducting berakhir
+    toward: int                   # arah angkurnya: -1 ke stasiun kecil, 1 ke stasiun besar
+    length: float                 # mendatar, dari ``corner`` ke angkur
+    offset: float                 # simpangan angkur dari ducting, bertanda
+    radius: float                 # dikecilkan bila busur yang diminta tidak muat sebelum angkur
+    angle: float                  # sudut belok, rad
+
+    @classmethod
+    def between(cls, corner: float, end: float, offset: float, radius: float) -> Bend:
+        length, rise = abs(end - corner), abs(offset)
+        if length <= TOL or not rise:
+            return cls(corner, 1, length, 0.0, radius, 0.0)
+        fit = min(radius, (length ** 2 + rise ** 2) / (2 * rise))          # paling besar: busurnya tepat sampai angkur
+        angle = math.asin(min(1.0, fit / math.hypot(length, fit - rise))) - math.atan2(fit - rise, length)
+        return cls(corner, 1 if end > corner else -1, length, offset, fit, angle)
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        """Simpangan dari ducting di stasiun ``x``; nol di luar belokannya."""
+        if not self.offset:
+            return np.zeros(len(x))
+        away = np.clip((x - self.corner) * self.toward, 0.0, self.length)
+        arc = self.radius * math.sin(self.angle)
+        rise = np.where(away <= arc, self.radius - np.sqrt(self.radius ** 2 - np.minimum(away, arc) ** 2),
+                        abs(self.offset) - math.tan(self.angle) * (self.length - away))
+        return math.copysign(1.0, self.offset) * rise
+
+
+def bends(t: DeckTendon, k: int) -> tuple[Bend, Bend]:
+    """Kedua belokan y (``k`` = 0) atau kedalaman (``k`` = 1)."""
     duct = (t.y, t.depth)[k]
-    corners = [(t.start, t.anchors[0][k]), (t.straight[0], duct), (t.straight[1], duct), (t.end, t.anchors[1][k])]
-    points = _round_profile(corners, t.radius)
-    return [p[0] for p in points], [p[1] for p in points]
+    first, last = ((corner, end, anchor[k] - duct) for corner, end, anchor in zip(t.straight, (t.start, t.end), t.anchors))
+    return Bend.between(*first, t.radius), Bend.between(*last, t.radius)
+
+
+def duct_at(t: DeckTendon, k: int, x: np.ndarray) -> np.ndarray:
+    """y (``k`` = 0) atau kedalaman (``k`` = 1) as ducting di stasiun ``x``, tepat di busurnya."""
+    return (t.y, t.depth)[k] + sum(b.at(x) for b in bends(t, k))
+
+
+def _stations(t: DeckTendon, grid: np.ndarray) -> np.ndarray:
+    """Stasiun titik lintasan: setiap node, dan titik berjarak sama di kedua belokan.
+
+    Program analisis menghubungkan titik-titik ini dengan spline. Spline itu hanya mengikuti busurnya bila titiknya tepat di
+    busur dan jaraknya teratur; bila tidak, lintasannya bergelombang dan gesekannya terhitung berlebih."""
+    nodes = grid[(grid >= t.start - TOL) & (grid <= t.end + TOL)]
+    if not t.curved:
+        return nodes
+    new = [nodes]
+    for corner, end, *pair in zip(t.straight, (t.start, t.end), bends(t, 0), bends(t, 1)):
+        arcs = [b.radius * b.angle for b in pair if b.offset]
+        if not arcs:
+            continue
+        step = min(SPACING, max(FINEST, min(arcs) / ARC_POINTS))
+        near, far = sorted((corner, end))
+        cuts = [near, *nodes[(nodes > near + TOL) & (nodes < far - TOL)], far]
+        new += [np.linspace(a, b, max(1, round((b - a) / step)) + 1)[1:-1] for a, b in zip(cuts, cuts[1:])]
+    return np.unique(np.round(np.concatenate(new), 9))
 
 
 def tendon_path(t: DeckTendon, surface: DeckSurface) -> np.ndarray:
     """Titik ``(stasiun, y, z)``: di setiap node, dan di sepanjang belokan ke angkur."""
-    grid = surface.stations
-    x = grid[(grid >= t.start - TOL) & (grid <= t.end + TOL)]
-    (ys, yv), (zs, zv) = rounded(t, 0), rounded(t, 1)
-    if t.curved:
-        x = np.unique(np.round(np.concatenate([x, ys, zs]), 9))
-    y, depth = np.interp(x, ys, yv), np.interp(x, zs, zv)
+    x = _stations(t, surface.stations)
+    y, depth = duct_at(t, 0, x), duct_at(t, 1, x)
     level = surface.level(t.kind, x, y)
-    z = level + depth if t.kind == "bottom" else level - depth
-    if t.curved:                                  # busur y dan z memberi titik yang berhimpit
-        x, y, z = _decimate_3d(x, y, z, _MIN_SEG_3D)
-    return np.column_stack([x, y, z])
+    return np.column_stack([x, y, level + depth if t.kind == "bottom" else level - depth])
 
 
 def path_length(path: np.ndarray) -> float:

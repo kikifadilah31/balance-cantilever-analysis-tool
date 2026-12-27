@@ -56,7 +56,7 @@ def set_path(project: Project, path: str, value: Any) -> None:
 
 
 #: Pilihan yang mengubah isian mana yang tampil, bukan sekadar nilainya.
-_SHAPING = ("kind", "role", "balance")
+_SHAPING = ("kind", "role", "balance", "sgcw_whole")
 
 
 def shape(value: Any, key: str = "") -> Any:

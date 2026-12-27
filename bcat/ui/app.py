@@ -27,6 +27,10 @@ def root() -> None:
     shell.frame(PAGES)
 
 
+#: Hanya komputer ini yang bisa membuka aplikasinya. Proyek dan sambungan Civil NX tidak terbuka ke jaringan.
+HOST = "127.0.0.1"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="bcat", description=shell.TITLE)
     parser.add_argument("berkas", nargs="?", type=Path, help="berkas proyek .bcat.json (opsional)")
@@ -54,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             "global.quitConfirmation": "Tutup bcat? Perubahan yang belum disimpan akan hilang.",
             "global.ok": "Tutup", "global.cancel": "Batal"}
     ui.run(root, title=shell.TITLE, native=not arg.browser,
-           window_size=None if arg.browser else (1440, 920), port=arg.port, reload=False,
+           window_size=None if arg.browser else (1440, 920), host=HOST, port=arg.port, reload=False,
            show=arg.browser and not arg.tanpa_buka, language="id", favicon=FAVICON,
            storage_secret="bcat", show_welcome_message=False)
     return 0

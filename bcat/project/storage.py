@@ -17,7 +17,7 @@ from bcat.project.messages import describe
 from bcat.project.model import Project, TransitionPier
 
 FORMAT = "bcat"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SUFFIX = ".bcat.json"
 
 
@@ -30,7 +30,7 @@ def _without_estimates(raw: dict) -> dict:
     if isinstance(prestress, dict):
         prestress.pop("depth", None)
         if prestress.get("tension_limit") is None:
-            prestress.pop("tension_limit", None)
+            prestress["tension_limit"] = 0.0
     return raw
 
 
@@ -67,6 +67,15 @@ def _with_locked_in(raw: dict) -> dict:
     return raw
 
 
+def _with_two_anchors(raw: dict) -> dict:
+    """Skema 8: kedalaman angkur kantilever diisi untuk setiap sisi web. Sebelumnya satu nilai untuk keduanya."""
+    rules = raw.get("tendon_rules")
+    if isinstance(rules, dict) and "anchor_depth" in rules:
+        depth = rules.pop("anchor_depth")
+        rules |= {"outer_anchor_depth": depth, "inner_anchor_depth": depth}
+    return raw
+
+
 #: ``{n: fungsi}`` mengubah isi file skema n menjadi skema n + 1.
 MIGRATIONS: dict[int, Callable[[dict], dict]] = {
     1: lambda raw: raw,                           # skema 2 hanya menambah ``arm`` yang boleh kosong
@@ -75,6 +84,7 @@ MIGRATIONS: dict[int, Callable[[dict], dict]] = {
     4: lambda raw: raw,                           # skema 5 hanya menambah ``loads`` yang boleh kosong
     5: lambda raw: raw,                           # skema 6 hanya menambah ``midas`` yang boleh kosong
     6: _with_locked_in,
+    7: _with_two_anchors,
 }
 
 

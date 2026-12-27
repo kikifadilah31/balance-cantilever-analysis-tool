@@ -17,7 +17,7 @@ from bcat.fem.model import BridgeModel
 from bcat.segmentation.issues import joined, warning
 from bcat.ui import components as c
 from bcat.ui import files
-from bcat.ui.civil import ACTIVITY, FULL, Chosen, ask, backup_path, chosen, connect, inside, report_area, work
+from bcat.ui.civil import ACTIVITY, FULL, Chosen, ask, backup_path, chosen, connect, connection, inside, report_area, work
 from bcat.ui.state import SESSION
 
 log = logging.getLogger(__name__)
@@ -232,6 +232,7 @@ def _api(state: dict[str, Any]) -> None:
         button = c.button("Kirim ke Civil NX", "send", lambda: work("kirim", ready, lambda: _deliver(_model(state).model)),
                           main=True).mark("kirim-api")
         report_area("kirim", button, ready)
+        connection()
         ui.label("Buka Civil NX dengan satu model, lalu klik Apps > Connect. Bila model itu tidak kosong, Anda "
                  "ditanya dulu.").classes("text-sm")
         ui.label("Data model dikirim lewat server MIDAS di internet. Pakai file MCT bila data proyek tidak boleh "

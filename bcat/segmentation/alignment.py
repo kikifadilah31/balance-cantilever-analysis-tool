@@ -23,7 +23,8 @@ class Placement:
     heading: float                # sudut dari mesin lama: pi/2 = searah sumbu x
 
 
-def _vertical(alignment: Alignment) -> VerticalAlignment:
+def vertical_line(alignment: Alignment) -> VerticalAlignment:
+    """Garis kelandaian dari titik-titik vertikalnya, diurutkan menurut stasiun."""
     points = sorted(alignment.vertical, key=lambda v: v.station)
     return VerticalAlignment([VPI(v.station, v.elevation, v.curve_length) for v in points])
 
@@ -54,7 +55,7 @@ def alignment_issues(alignment: Alignment, deck_start: float, deck_end: float) -
             out.append(error("Alinyemen", f"Alinyemen horizontal {num(start)}–{num(end)} tidak mencakup "
                                           f"seluruh dek {num(deck_start)}–{num(deck_end)}."))
     if alignment.vertical:
-        out += [error("Alinyemen", text) for text in _vertical(alignment).validate()]
+        out += [error("Alinyemen", text) for text in vertical_line(alignment).validate()]
     return out
 
 
@@ -89,7 +90,7 @@ def trace(alignment: Alignment, stations: Sequence[float], deck_start: float = 0
 
 
 def _place(alignment: Alignment, stations: Sequence[float], deck_start: float) -> list[Placement]:
-    heights = _vertical(alignment).elevation(list(stations))
+    heights = vertical_line(alignment).elevation(list(stations))
     start = deck_start if alignment.start_station is None else alignment.start_station
     if not alignment.horizontal:
         return [Placement(s, s - start, 0.0, float(z), math.pi / 2) for s, z in zip(stations, heights)]

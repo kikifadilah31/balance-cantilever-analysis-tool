@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 from nicegui import ui
+
+from bcat.ui.save_script import SAVE_SCRIPT
 
 CSS = """
 :root {
@@ -101,6 +106,11 @@ html, body.body--light, body.body--dark { background: var(--latar) !important; }
 
 .rapat .tabel td, .rapat .tabel th { padding-left: 5px; padding-right: 5px; }
 .rapat .tabel .q-field--outlined .q-field__control { padding: 0 8px; }
+.tabel-tendon .tabel .q-field { min-width: 52px; }
+.tabel-tendon .tabel .q-field--outlined .q-field__control { padding: 0 6px; }
+.tabel-tendon .tabel .q-select__dropdown-icon { font-size: 16px; }
+.tabel-tendon .tabel .q-field__append { padding-left: 2px; }
+.tabel-tendon .tabel td, .tabel-tendon .tabel th { padding-left: 2px; padding-right: 2px; }
 
 .simbol sub { font-size: .72em; line-height: 0; }
 
@@ -110,6 +120,22 @@ html, body.body--light, body.body--dark { background: var(--latar) !important; }
 .gambar-lebar .gambar { min-width: 780px; }
 .gambar text { font-family: inherit; fill: var(--tinta); }
 .gambar .redup { fill: var(--redup); }
+.wadah-gambar { position: relative; width: 100%; }
+.simpan-gambar { position: absolute; top: 4px; right: 4px; width: 32px; height: 32px; padding: 0; opacity: 0; cursor: pointer; z-index: 2;
+  border: 1px solid var(--garis); border-radius: 8px; background: var(--permukaan); color: var(--tinta); transition: opacity .12s; }
+.simpan-gambar::before { content: ''; display: block; width: 18px; height: 18px; margin: 6px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.wadah-gambar:hover > .simpan-gambar, .simpan-gambar:focus-visible, .simpan-gambar[aria-expanded=true] { opacity: 1; }
+.simpan-gambar:hover { background: color-mix(in srgb, var(--seri-1) 14%, var(--permukaan)); }
+.simpan-gambar:focus-visible, .menu-gambar button:focus-visible { outline: 2px solid var(--seri-1); }
+@media (hover: none) { .simpan-gambar { opacity: .75; } }
+.menu-gambar { position: fixed; z-index: 7000; display: flex; flex-direction: column; min-width: 190px; padding: 4px; border-radius: 10px;
+  background: var(--permukaan); color: var(--tinta); border: 1px solid var(--garis); box-shadow: 0 6px 20px rgba(15,23,42,.18); }
+.menu-gambar button { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border: 0; border-radius: 7px; background: none;
+  color: inherit; font: inherit; font-size: .875rem; text-align: left; cursor: pointer; }
+.menu-gambar button:hover, .menu-gambar button:focus-visible { background: var(--sorot); }
+.menu-gambar b { min-width: 38px; font-weight: 600; }
+.menu-gambar span { font-size: .75rem; color: var(--redup); }
 .notasi { background: #fff; border-radius: 10px; padding: 10px; width: 100%; }
 """
 
@@ -175,6 +201,10 @@ KEY_SCRIPT = """<script>
 </script>"""
 
 
+#: Warna yang berbeda di tema gelap; gambar teknik yang disimpan memakai nilai terangnya.
+COLORS = sorted(set(re.findall(r"(--[a-z0-9-]+):", CSS.partition("body {")[0])))
+
+
 def install() -> None:
     """Pasang tema pada halaman yang sedang dibangun."""
     for kind in (ui.input, ui.select, ui.textarea):
@@ -182,4 +212,5 @@ def install() -> None:
     ui.add_css(CSS)
     ui.add_head_html(TIP_SCRIPT)
     ui.add_head_html(KEY_SCRIPT)
+    ui.add_head_html(SAVE_SCRIPT.replace("/*WARNA*/[]", json.dumps(COLORS)))
     ui.colors(primary="#2563eb", secondary="#1f4e79")

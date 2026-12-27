@@ -17,6 +17,7 @@ from bcat.fem.midas.psc_native import legacy_to_psc
 from bcat.project import edit
 from bcat.project.model import (LegacySection, MainPier, Project, PscSection, SegmentThickness,
                                 ThicknessByDistance, ThicknessPoint)
+from bcat.segmentation.issues import num
 from bcat.segmentation.profile import UNDIVIDED
 from bcat.ui import components as c
 from bcat.ui import drawings
@@ -109,7 +110,7 @@ def _shape_view(kind: str) -> None:
         except Exception:                         # alasannya ada di daftar temuan
             ui.label("Bentuk ini tidak bisa digambar.").classes("text-sm text-negative")
             return
-        c.drawing(drawings.cross_section(section))
+        c.drawing(drawings.cross_section(section), "Bentuk penampang acuan")
 
     with c.card("Bentuk sekarang", "crop_landscape", "Tanpa superelevasi. Tinggi, pelat atas, pelat bawah, dan "
                                                      "web di sini hanya acuan bentuk; nilai di setiap stasiun "
@@ -426,8 +427,8 @@ def _result_tab() -> None:
         p, d = section.props, section.dims
         with ui.row().classes("w-full gap-8 items-start"):
             with ui.element("div").classes("flex-1 min-w-[320px] max-w-[760px]"):
-                c.drawing(drawings.cross_section(section, max(
-                    x.profile.depth_pier for x in now.main_piers)))
+                c.drawing(drawings.cross_section(section, max(x.profile.depth_pier for x in now.main_piers)),
+                          f"Potongan melintang di stasiun {num(s, 2)}")
                 ui.label("Dilihat ke arah stasiun turun.").classes("teks-bantu")
             with ui.element("div").classes("grid gap-x-8 gap-y-3").style("grid-template-columns: auto auto"):
                 c.metric("Luas A", f"{c.show(p.area, 4)} m²")

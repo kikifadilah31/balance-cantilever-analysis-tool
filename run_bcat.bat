@@ -41,7 +41,7 @@ if "%INSTALLED%"=="1" (
 echo.
 echo [1] Jalankan aplikasi (versi terpasang)
 echo [2] Pasang / perbarui ke versi terbaru (butuh internet)
-echo [3] Pasang versi tertentu, misal v0.3.0 (butuh internet)
+echo [3] Pasang versi tertentu, misal v0.4.0 (butuh internet)
 echo [4] Jalankan sekali tanpa memasang (butuh internet)
 echo [5] Jalankan di peramban (bila jendela aplikasi tidak muncul)
 echo [6] Hapus dari PC ini
@@ -71,7 +71,7 @@ goto :run
 
 :version
 set "ver="
-set /p ver="Masukkan versi (tag, misal v0.3.0): "
+set /p ver="Masukkan versi (tag, misal v0.4.0): "
 if not defined ver goto :end
 call :install "%REPO%/archive/refs/tags/%ver%.zip"
 if errorlevel 1 goto :end

@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import inspect
 import os
+import re
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from fastapi import HTTPException, Request
 from nicegui import app, ui
 
 from bcat.analysis import store
@@ -467,6 +470,44 @@ async def save_bytes(data: bytes, suffix: str, kind: str) -> None:
         _tell(f"Gagal menyimpan: {exc}", "negative")
         return
     _tell(f"Disimpan: {path.name}")
+
+
+# --- gambar di layar ----------------------------------------------------------------------
+
+#: Gambar yang sudah dibuat peramban dan menunggu disimpan. Dikirim lewat alamat ini karena terlalu besar untuk websocket.
+PICTURES: dict[str, bytes] = {}
+PICTURE_KIND = {"png": "Gambar PNG", "svg": "Gambar SVG"}
+_WAITING, _LARGEST = 4, 60_000_000
+
+
+@app.post("/gambar")
+async def receive_picture(request: Request) -> str:
+    """Simpan sementara, dan kembalikan kuncinya. Hanya dari halaman aplikasi ini sendiri."""
+    origin = request.headers.get("origin")
+    if origin and origin.partition("://")[2] != request.headers.get("host"):
+        raise HTTPException(403)
+    data = bytearray()
+    async for part in request.stream():
+        data += part
+        if len(data) > _LARGEST:
+            raise HTTPException(413)
+    while len(PICTURES) >= _WAITING:
+        PICTURES.pop(next(iter(PICTURES)))
+    key = uuid4().hex
+    PICTURES[key] = bytes(data)
+    return key
+
+
+async def save_picture(event: Any) -> None:
+    """Jawaban :mod:`bcat.ui.save_script`: gambar yang siap disimpan, atau pesan."""
+    found = event.args
+    if text := found.get("gagal") or found.get("pesan"):
+        _tell(str(text)[:300], "negative" if found.get("gagal") else "positive")
+        return
+    data, name = PICTURES.pop(found.get("kunci"), None), str(found.get("nama"))
+    kind = PICTURE_KIND.get(name.rpartition(".")[2])
+    if data and kind and re.fullmatch(r"[\w.]+", name):
+        await save_bytes(data, f"_{name}", kind)
 
 
 async def save_mct(text: str, suffix: str = ".mct") -> None:

@@ -13,6 +13,7 @@ from nicegui import run, ui
 
 from bcat.drawing import sheets
 from bcat.drawing.workbook import workbook
+from bcat.segmentation.issues import num
 from bcat.segmentation.layout import TOL
 from bcat.stages.state import StageState
 from bcat.ui import components as c
@@ -97,7 +98,8 @@ def _scene(view: dict) -> BridgeScene | None:
         with ui.row().classes("gap-1"):
             for key, (title, _) in VIEWS.items():
                 ui.button(title, on_click=lambda key=key: scene.look(key)).props("flat dense no-caps").classes("px-2")
-    scene = BridgeScene(g, shell.dark())
+    with c.picture("3d", "Model 3D"):
+        scene = BridgeScene(g, shell.dark())
     ui.label("Tarik untuk memutar, tarik dengan tombol kanan untuk menggeser. Klik gambarnya dulu untuk "
              "memperbesar dengan roda tetikus.").classes("teks-bantu")
     _show(scene, view)
@@ -129,9 +131,10 @@ def _section(view: dict) -> None:
     block = here[0 if view.get("side") == "before" else -1]
     ui.label(f"{block.name}, {len(ducts)} tendon sudah ditarik" if state else block.name).classes(
         "teks-sub").mark("isi-penampang")
-    c.drawing(drawings.elevation(r.project, r.sections, marker=station, tall=True))
+    c.drawing(drawings.elevation(r.project, r.sections, marker=station, tall=True), f"Letak penampang di stasiun {num(station, 2)}")
     with ui.element("div").classes("w-full max-w-[760px]"):
-        c.drawing(drawings.cross_section(section, max(x.profile.depth_pier for x in r.main_piers), ducts))
+        c.drawing(drawings.cross_section(section, max(x.profile.depth_pier for x in r.main_piers), ducts),
+                  f"Potongan melintang di stasiun {num(station, 2)}" + (f", stage {state.stage.name}" if state else ""))
     ui.label("Dilihat ke arah stasiun turun.").classes("teks-bantu")
 
 

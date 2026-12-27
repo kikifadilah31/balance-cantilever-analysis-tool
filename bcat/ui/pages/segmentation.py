@@ -141,13 +141,13 @@ def _divide(span: int, count: int) -> None:
 
 def _sgcw_card(span: int) -> None:
     name, other = f"S{span + 1:02d}", len(SESSION.project.spans) - 1 - span
-    own = SESSION.project.spans[span].sgcw_segments
+    own, whole = SESSION.project.spans[span].sgcw_cast, SESSION.project.spans[span].sgcw_whole
     with c.card(f"SGCW {name}", "view_sidebar",
                 "Dicor per segmen di atas perancah, jadi tidak dicek terhadap kapasitas traveller. "
                 "Nomornya dari ujung dek.") as head:
-        if own and other != span:
+        if (own or whole) and other != span:
             def copy(p: Project) -> None:
-                p.spans[other].sgcw_segments = list(p.spans[span].sgcw_segments)
+                p.spans[other].sgcw_segments, p.spans[other].sgcw_whole = list(p.spans[span].sgcw_segments), p.spans[span].sgcw_whole
             with head:
                 c.button(f"Salin ke S{other + 1:02d}", "content_copy", lambda: c.attempt(
                     copy, f"Disalin ke S{other + 1:02d}")).props("dense").mark(f"salin-sgcw-{span}")
@@ -158,9 +158,12 @@ def _sgcw_card(span: int) -> None:
                 f"kurang-sgcw-{span}").set_enabled(bool(own))
             ui.label(str(len(own) + 1)).classes("text-sm font-semibold angka").mark(f"jumlah-sgcw-{span}")
             c.small_button("add", f"Tambah segmen SGCW {name}", lambda: _divide(span, len(own) + 2)).mark(
-                f"tambah-sgcw-{span}")
+                f"tambah-sgcw-{span}").set_enabled(not whole)
             c.live(lambda: _suggest(span, name))
-        ui.label("Mengubah jumlahnya membagi rata lagi dengan kelipatan panjang di Aturan segmen. Panjang tiap segmen "
+            c.switch("Dicor sekaligus", f"spans.{span}.sgcw_whole", hint="Nyatakan bila SGCW ini memang dicor satu kali tanpa dibagi. "
+                     "Peringatannya tidak ditampilkan lagi. Pembagian yang sudah diisi tetap tersimpan").props("dense").classes("ml-2 text-sm")
+        ui.label("SGCW ini dinyatakan dicor satu kali, sepanjang garis bearing sampai closure." if whole else
+                 "Mengubah jumlahnya membagi rata lagi dengan kelipatan panjang di Aturan segmen. Panjang tiap segmen "
                  "juga bisa diisi sendiri; yang terakhir, di sisi closure, adalah sisanya.").classes("teks-bantu")
         _sgcw_table(span)
 
@@ -169,7 +172,7 @@ def _sgcw_picture(span: int, name: str) -> None:
     r = SESSION.results
     c.issue_list([i for i in (*r.layout.issues, *r.sgcw_issues) if i.where == name])
     if picture := drawings.elevation(SESSION.project, r.sections, span=span):
-        c.drawing(picture)
+        c.drawing(picture, f"Segmentasi {name}")
     else:
         ui.label("Bentang ini tidak memakai SGCW, atau panjangnya belum bisa dihitung di Tata Letak.").classes("teks-sub")
 
@@ -183,7 +186,7 @@ def _suggest(span: int, name: str) -> None:
 
 
 def _sgcw_table(span: int) -> None:
-    count = len(SESSION.project.spans[span].sgcw_segments) + 1
+    count = len(SESSION.project.spans[span].sgcw_cast) + 1
     labels: list[dict[int, ui.label]] = []
     with c.table(["Segmen", "Panjang|m", "Stasiun awal|m", "Stasiun akhir|m", "Volume|m³", "W basah|kN"]):
         for k in range(1, count + 2):             # baris terakhir: jumlah
@@ -202,7 +205,7 @@ def _sgcw_table(span: int) -> None:
 
     def update() -> None:
         found, total = {r.block.index: r for r in SESSION.results.sgcw(span)}, _sgcw_length(span)
-        rest = total - sum(SESSION.project.spans[span].sgcw_segments)
+        rest = total - sum(SESSION.project.spans[span].sgcw_cast)
         for k, row in enumerate(labels, 1):
             if k > count:
                 rows = found.values()
@@ -229,14 +232,15 @@ def _sgcw_table(span: int) -> None:
 def _overview(pier: int) -> None:
     if not SESSION.project.piers[pier].segments:
         if SESSION.results.layout.blocks:
-            c.drawing(drawings.elevation(SESSION.project, SESSION.results.sections, pier=pier))
+            c.drawing(drawings.elevation(SESSION.project, SESSION.results.sections, pier=pier), f"Kantilever {SESSION.project.piers[pier].id}")
         ui.label("Kantilever ini belum dibagi menjadi segmen.").classes("teks-sub")
         return
     check = _checked(pier)
     c.issue_list(check.issues, "Semua segmen di bawah kapasitas traveller.")
     if check.rows and SESSION.results.layout.blocks:
         ratios = {r.index: r.capacity_ratio for r in check.rows if r.capacity_ratio is not None}
-        c.drawing(drawings.elevation(SESSION.project, SESSION.results.sections, pier=pier, ratios=ratios))
+        c.drawing(drawings.elevation(SESSION.project, SESSION.results.sections, pier=pier, ratios=ratios),
+                  f"Segmentasi {SESSION.project.piers[pier].id}")
         with ui.row().classes("items-center gap-3"):
             ui.label("Berat basah terhadap kapasitas traveller:").classes("teks-bantu")
             legend(list(drawings.RATIO_LEGEND))
@@ -344,12 +348,12 @@ def _steps(option: Option, trial: Trial) -> None:
                        for k, (ideal, length, weight) in enumerate(zip(trial.ideal, option.lengths, option.weights), 1)])
 
 
-def _chart(pier: int, build: Callable[[list[SegmentRow], bool], dict[str, Any]], height: str) -> None:
+def _chart(pier: int, title: str, build: Callable[[list[SegmentRow], bool], dict[str, Any]], height: str) -> None:
     rows = _checked(pier).rows
     if not rows:
         ui.label("Isi segmen dulu.").classes("teks-sub")
         return
-    ui.echart(build(rows, shell.dark())).classes(f"w-full {height}")
+    c.chart(build(rows, shell.dark()), f"{title} {SESSION.project.piers[pier].id}", height)
 
 
 def _pours(pier: int) -> None:
@@ -440,7 +444,7 @@ def build() -> None:
         for span in _counterweights(pier):
             _sgcw_card(span)
         with c.card("Berat per segmen", "bar_chart", "Berat basah yang dipikul traveller."):
-            c.live(lambda: _chart(pier, lambda rows, dark: charts.weight_chart(
+            c.live(lambda: _chart(pier, "Berat per segmen", lambda rows, dark: charts.weight_chart(
                 rows, SESSION.project.traveller.capacity_kn, dark), "h-64"))
         with c.columns() as (left, right):
             with left:
@@ -452,7 +456,7 @@ def build() -> None:
                     c.live(lambda: _proposals(pier), "w-full gap-1")
         with c.card("Momen kantilever", "show_chart",
                     "Di sisi pier setiap segmen. Beton basah pada pengecoran yang momennya terbesar."):
-            c.live(lambda: _chart(pier, charts.moment_chart, "h-80"))
+            c.live(lambda: _chart(pier, "Momen kantilever", charts.moment_chart, "h-80"))
         with c.card("Beban di ujung segmen saat pengecoran", "vertical_align_bottom",
                     "Traveller dan beton basah berada setengah panjang yang dicor di depan ujung segmen yang sudah "
                     "keras, jadi di ujung itu bekerja gaya P dan momen tambahannya."):

@@ -32,7 +32,7 @@ class BridgeScene:
         self.heading = math.atan2(b.y - a.y, b.x - a.x)
         self.scene = ui.scene(1200, 460, grid=False, background_color=self.colors["surface"], click_events=[],
                               camera=ui.scene.perspective_camera(fov=FOV, near=1, far=self.size * 10)).classes(
-                                  "w-full rounded-lg overflow-hidden")
+                                  "isi-gambar w-full rounded-lg overflow-hidden")
         # Roda tetikus menggulir halaman sampai gambarnya diklik.
         self.scene.zoom_enabled = False
         self.scene.on("pointerdown", lambda: self._zoom(True)).on("mouseleave", lambda: self._zoom(False))

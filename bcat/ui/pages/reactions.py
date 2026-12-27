@@ -61,8 +61,8 @@ def _history(r: Results, q: Response, state: dict[str, Any], k: int, change: Any
         with ui.row().classes("w-full items-center gap-x-4 gap-y-2"):
             ui.select(dict(enumerate(names)), value=place, label="Tumpuan", on_change=change("tumpuan")).classes("w-64").mark("pilih-tumpuan")
             ui.toggle(list(FORCES), value=part, on_change=change("komponen")).props('no-caps unelevated padding="4px 12px"').mark("pilih-komponen")
-        ui.echart(charts.history_chart(forces.stages, values.tolist(), k, f"{part} ({_UNIT[part]})", f" {_UNIT[part]}", 0,
-                                       shell.dark())).classes("w-full h-72").mark("grafik-reaksi")
+        c.chart(charts.history_chart(forces.stages, values.tolist(), k, f"{part} ({_UNIT[part]})", f" {_UNIT[part]}", 0, shell.dark()),
+                f"Reaksi {part} di {names[place]} selama pelaksanaan", "h-72").mark("grafik-reaksi")
         ui.label("Garisnya hanya ada selama tumpuan itu terpasang. Garis tegak menandai stage yang dipilih di atas.").classes("teks-bantu")
 
 
@@ -80,8 +80,9 @@ def _movements(r: Results, q: Response, state: dict[str, Any], k: int, change: A
         with ui.row().classes("gap-x-8 gap-y-2"):
             c.metric("Terkecil", f"{c.show(float(chosen[low]), 1)} mm", f"sta {c.show(at[low], 1)}")
             c.metric("Terbesar", f"{c.show(float(chosen[high]), 1)} mm", f"sta {c.show(at[high], 1)}")
-        ui.echart(charts.deck_chart([(SHOWN_MOVES[part], "one", list(zip(at, chosen.tolist())))], [(p.id, p.station) for p in r.project.piers],
-                                    f"{part} (mm)", " mm", 1, None, shell.dark())).classes("w-full h-80").mark("grafik-perpindahan")
+        c.chart(charts.deck_chart([(SHOWN_MOVES[part], "one", list(zip(at, chosen.tolist())))], [(p.id, p.station) for p in r.project.piers],
+                                  f"{part} (mm)", " mm", 1, None, shell.dark()),
+                f"Perpindahan dek {part} di stage {r.solved[''].forces.stages[k]}", "h-80").mark("grafik-perpindahan")
         ui.label("Dihitung sejak setiap segmen dipasang, jadi garisnya patah di sambungan yang umurnya berbeda. DZ negatif berarti turun. "
                  "Lawan lendut belum diperhitungkan.").classes("teks-bantu")
         with ui.expansion("Lihat angkanya").props("dense").classes("w-full text-sm"):

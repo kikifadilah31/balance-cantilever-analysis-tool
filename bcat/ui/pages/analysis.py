@@ -25,7 +25,7 @@ from bcat.project.model import StressChecks
 from bcat.segmentation.issues import joined, warning
 from bcat.ui import components as c
 from bcat.ui import files
-from bcat.ui.civil import ACTIVITY, ask, connect, duration, inside, model_folder, report_area, work
+from bcat.ui.civil import ACTIVITY, ask, connect, connection, duration, inside, model_folder, report_area, work
 from bcat.ui.pages import reactions, strands, stress
 from bcat.ui.state import SESSION
 
@@ -269,6 +269,7 @@ def _run() -> None:
             button = c.button("Jalankan analisis", "play_arrow", lambda: work(OWNER, ready, lambda: _analyse(state)),
                               main=True).mark("analisis")
         report_area(OWNER, button, ready)
+        connection()
         ui.label("Buka Civil NX, lalu klik Apps > Connect. Aplikasi mengirim modelnya, menyimpannya di folder di atas, "
                  "menjalankan analisis, lalu membaca gayanya. Selama itu Civil NX jangan dipakai; halaman lain di aplikasi ini "
                  "boleh.").classes("text-sm")

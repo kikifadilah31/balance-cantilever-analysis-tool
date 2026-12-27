@@ -158,7 +158,7 @@ def thermal_tab() -> None:
 def _spectrum() -> None:
     if (found := SESSION.results.seismic) is None:
         return _waiting()
-    ui.echart(charts.spectrum_chart(found.points, found.parameters, shell.dark())).classes("w-full h-80").mark("grafik-spektrum")
+    c.chart(charts.spectrum_chart(found.points, found.parameters, shell.dark()), "Spektrum respons gempa", "h-80").mark("grafik-spektrum")
 
 
 def _seismic_result() -> None:

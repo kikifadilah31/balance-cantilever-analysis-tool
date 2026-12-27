@@ -6,7 +6,7 @@ import html
 import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Literal
 
 from nicegui import app, ui
 
@@ -224,6 +224,18 @@ def choice(label: str, path: str | None, options: dict[Any, str], *, hint: str =
 
 
 def check(path: str | None, hint: str, *, read: Read | None = None, write: Write | None = None) -> ui.checkbox:
+    return _on_off(ui.checkbox(), path, hint, read, write)
+
+
+def switch(text: str, path: str | None = None, *, hint: str = "", read: Read | None = None, write: Write | None = None) -> ui.switch:
+    """Pilihan ya atau tidak dengan tulisannya."""
+    field = _on_off(ui.switch(text), path, text, read, write)
+    if hint:
+        field.tooltip(hint)
+    return field
+
+
+def _on_off(field: Any, path: str | None, name: str, read: Read | None, write: Write | None) -> Any:
     get, put = _bound(path, read, write)
 
     def commit() -> None:
@@ -235,8 +247,8 @@ def check(path: str | None, hint: str, *, read: Read | None = None, write: Write
             ui.notify(str(exc), type="negative", position="bottom-right")
             field.set_value(get(SESSION.project))
 
-    field = ui.checkbox(value=get(SESSION.project)).props(f'dense aria-label="{html.escape(hint)}"')
-    field.on_value_change(commit)
+    field.set_value(get(SESSION.project))
+    field.props(f'dense aria-label="{html.escape(name)}"').on_value_change(commit)
     if path:
         field.mark(path)
     _follow(field, lambda: field.set_value(get(SESSION.project)))
@@ -487,5 +499,22 @@ def plain_table(heads: list[str], rows: Iterable[Iterable[str]], left: int = 1, 
     ui.html("".join(out), sanitize=False).classes("w-full simbol")
 
 
-def drawing(svg: str) -> ui.html:
-    return ui.html(svg, sanitize=False).classes("gambar")
+@contextmanager
+def picture(kind: Literal["svg", "grafik", "3d"], title: str = "", file: str = "") -> Iterator[None]:
+    """Wadah satu gambar dengan tombol simpannya; pekerjaannya di :mod:`bcat.ui.save_script`. Grafik dan model 3D di dalamnya
+    ditandai kelas ``isi-gambar``. ``title`` kosong: ``aria-label`` gambarnya; ``file`` kosong: judulnya."""
+    with ui.element("div").classes("wadah-gambar") as box:
+        box.props.update({"data-jenis": kind, "data-judul": title, "data-berkas": file})
+        yield
+        ui.element("button").classes("simpan-gambar").props(
+            'type=button aria-label="Simpan gambar" title="Simpan gambar" aria-haspopup=menu aria-expanded=false')
+
+
+def drawing(svg: str, title: str = "", file: str = "") -> ui.html:
+    with picture("svg", title, file):
+        return ui.html(svg, sanitize=False).classes("gambar")
+
+
+def chart(options: dict[str, Any], title: str, classes: str, on_click: Callable[..., Any] | None = None) -> ui.echart:
+    with picture("grafik", title):
+        return ui.echart(options, on_click=on_click).classes(f"isi-gambar w-full {classes}")

@@ -35,7 +35,7 @@ Aplikasi dipasang sekali (butuh internet), lalu berjalan lokal. Python dan git t
 |---|---|---|
 | [1] Jalankan | buka versi terpasang | tidak perlu |
 | [2] Pasang / perbarui | pasang atau ganti ke versi terbaru | perlu |
-| [3] Versi tertentu | pasang versi bertag, misalnya `v0.3.0` | perlu |
+| [3] Versi tertentu | pasang versi bertag, misalnya `v0.4.0` | perlu |
 | [4] Sekali jalan | jalankan tanpa memasang permanen | perlu |
 | [5] Di peramban | bila jendela aplikasi tidak muncul | tidak perlu |
 | [6] Hapus | lepas dari PC; berkas proyek tidak ikut terhapus | tidak perlu |
@@ -45,7 +45,7 @@ Aplikasi dipasang sekali (butuh internet), lalu berjalan lokal. Python dan git t
 | Cara | Perintah |
 |---|---|
 | Pasang permanen | `uv tool install --python 3.11 "bcat @ https://github.com/kikifadilah31/balance-cantilever-analysis-tool/archive/refs/heads/main.zip"` |
-| Versi tertentu | ganti `refs/heads/main.zip` dengan `refs/tags/v0.3.0.zip` |
+| Versi tertentu | ganti `refs/heads/main.zip` dengan `refs/tags/v0.4.0.zip` |
 | Perbarui | ulangi perintah pasang dengan tambahan `--force --reinstall-package bcat` |
 | Sekali jalan | `uvx --python 3.11 --from "bcat @ https://github.com/kikifadilah31/balance-cantilever-analysis-tool/archive/refs/heads/main.zip" bcat` |
 | Hapus | `uv tool uninstall bcat` |
@@ -77,7 +77,7 @@ Diuji dengan Civil NX 2027 v1.1.
 1. Buka Civil NX, lalu klik **Apps > Connect**.
 2. Di halaman **Hasil Analisis**, pilih folder model dan klik **Jalankan analisis**. Aplikasi mengirim model, menjalankan analisisnya, lalu membaca hasilnya.
 
-Data model dikirim lewat server MIDAS di internet. MAPI-Key dibaca dari Civil NX dan tidak pernah disimpan aplikasi ini. Tanpa sambungan API, model bisa disimpan sebagai file MCT.
+Data model dikirim lewat server MIDAS di internet. MAPI-Key dibaca dari Civil NX dan tidak pernah disimpan aplikasi ini. Bila tidak terbaca, isi sendiri di bagian **Sambungan**; isian itu hilang saat aplikasi ditutup. Tanpa sambungan API, model bisa disimpan sebagai file MCT.
 
 ## Menjalankan dari kode sumber
 

@@ -10,11 +10,12 @@ import math
 
 from bcat.fem.model import (BridgeModel, Element, Group, LoadCase, Material, Node, SelfWeight, Shape,
                             TaperedSection, TimeDependent)
-from bcat.project.model import Concrete, MainPier, Project
+from bcat.project.model import DECK_END, Concrete, MainPier, Project
 from bcat.segmentation.alignment import place
 from bcat.segmentation.layout import TOL, Block, Layout, bearing_station, build_layout
 from bcat.segmentation.profile import DeckSections
 from bcat.segmentation.solid import NEAR, pier_axes, solid_zones
+from bcat.tendon.plan import deck_end_anchor
 
 FIRST_ID = 1001                   # node, elemen, dan penampang dek
 STRAND, TRANSITION, BOX, MAIN = 1, 2, 3, 4        # nomor material
@@ -32,6 +33,11 @@ def _divide(points: list[float], longest: float) -> list[float]:
 def _wanted(project: Project, layout: Layout) -> tuple[list[float], list[float]]:
     """Stasiun yang harus menjadi node, dan muka kaki pier yang menjadi node bila cukup jauh."""
     fixed, faces = [s for z in solid_zones(project, layout) for s in (z.start, z.end)], []
+    for i, (span, first, last) in enumerate(zip(project.spans, project.piers, project.piers[1:])):
+        if isinstance(first, MainPier) != isinstance(last, MainPier):       # tendon yang mulai di dalam SGCW
+            found = (deck_end_anchor(layout, i, not isinstance(first, MainPier), DECK_END, d)
+                     for d in sorted({t.offset for t in span.tendons if t.offset}))
+            fixed += [ends[0] for ends in found if not isinstance(ends, str)]
     for i, pier in enumerate(project.piers):
         fixed.append(bearing_station(project, i))
         if isinstance(pier, MainPier):

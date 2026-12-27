@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from itertools import accumulate
 
 from bcat.project.example import example_loads, example_project
-from bcat.project.model import (Bearing, Column, CombinationSettings, MainPier, Pierhead, Project, SegmentThickness, Span, Thickness,
+from bcat.project.model import (Bearing, CantileverTendon, Column, CombinationSettings, MainPier, Pierhead, Project, SegmentThickness, Span, SpanTendon, Stressing, Thickness,
                                 ThicknessByDistance, ThicknessBySegment, ThicknessPoint, TransitionPier)
 from bcat.segmentation.layout import planned_arm
 from bcat.segmentation.profile import SectionBuilder
@@ -146,6 +146,7 @@ def set_segments(pier: MainPier, lengths: Sequence[float]) -> None:
 
 def divide_sgcw(project: Project, span: int, length: float, count: int) -> None:
     """Bagi SGCW sepanjang ``length`` menjadi ``count`` segmen cor yang sama panjang."""
+    project.spans[span].sgcw_whole = False
     project.spans[span].sgcw_segments = divide(length, count, project.rules.length_step)
 
 
@@ -185,8 +186,18 @@ def mirror_span_tendons(project: Project, index: int) -> None:
     other = mirror_span(project, index)
     if other is None:
         raise ValueError("bentang tengah tidak punya cerminan")
-    project.spans[other].tendons = [t.model_copy(update=dict(start=t.end, end=t.start))
+    turned: dict[str, Stressing] = {"both": "both", "start": "end", "end": "start"}
+    project.spans[other].tendons = [t.model_copy(update=dict(start=t.end, end=t.start, stressing=turned[t.stressing]))
                                     for t in project.spans[index].tendons]
+
+
+def set_stressing(rows: Sequence[CantileverTendon | SpanTendon], odd: Stressing, even: Stressing) -> None:
+    """Ujung tarik semua tendon, menurut nomor ganjil dan genap. Tendon bawah dan atas bernomor sendiri-sendiri."""
+    count: dict[str, int] = {}
+    for t in rows:
+        slab = t.slab if isinstance(t, SpanTendon) else ""
+        count[slab] = count.get(slab, 0) + 1
+        t.stressing = odd if count[slab] % 2 else even
 
 
 def _held_along(project: Project, skip: int) -> bool:

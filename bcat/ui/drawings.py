@@ -15,9 +15,9 @@ import shapely
 
 from bcat.fem import stage_marks as sm
 from bcat.fem.stage_marks import StageMark
-from bcat.project.model import (DECK_END, CantileverRules, CantileverTendon, HorizontalElement, MainPier, Project,
+from bcat.project.model import (DECK_END, BottomRules, CantileverRules, CantileverTendon, HorizontalElement, MainPier, Project,
                                 TransitionPier, segment_index, segment_name)
-from bcat.segmentation.alignment import covered, element_problem, trace
+from bcat.segmentation.alignment import covered, element_problem, trace, vertical_line
 from bcat.segmentation.issues import num
 from bcat.segmentation.layout import TOL, Block, Layout, bearing_station
 from bcat.segmentation.profile import DeckSections, Section, web_face
@@ -27,6 +27,7 @@ from bcat.stages.state import StageState
 from bcat.substructure.geometry import PierSide, on_bearings, pier_side, pierhead_points
 from bcat.tendon.duct_check import DuctIssue
 from bcat.tendon.plan import DeckSurface, DeckTendon
+from bcat.tendon.propose_bottom import BottomProposal
 
 W, PAD = 1200.0, 34.0
 
@@ -661,6 +662,12 @@ def _spread(places: Sequence[float], gap: float) -> list[float]:
     return [center + i * gap for i, center in enumerate(centers)]
 
 
+def _within(places: Sequence[float], gap: float, low: float, high: float) -> list[float]:
+    """Seperti :func:`_spread`, dan tidak keluar dari ``low`` sampai ``high`` selama semuanya muat."""
+    at = [max(v, low + k * gap) for k, v in enumerate(_spread(places, gap))]
+    return [min(v, high - (len(at) - 1 - k) * gap) for k, v in enumerate(at)]
+
+
 def _marks(out: list[str], view: _View, stations: Iterable[float], x: Callable[[float], float],
            start: Callable[[float], float], foot: float) -> float:
     """Jarak dan stasiun di setiap titik, di bawah ``foot``, dengan garis penunjuk dari ``start``.
@@ -1032,6 +1039,10 @@ def tendon_layout(sections: DeckSections, tendons: Sequence[DeckTendon], paths: 
             f'aria-label="Letak tendon, tampak samping dan tampak atas">{"".join(out)}</svg>')
 
 
+#: Ujung tarik, untuk keterangan.
+STRESSED = {"both": "kedua ujung", "start": "ujung awal", "end": "ujung akhir"}
+
+
 def _schematic_rows(project: Project, tendons: Sequence[DeckTendon]) -> dict[str, list[tuple[str, list[list[tuple[str, DeckTendon]]]]]]:
     """Isi skematik menurut jenis tendon: (nama kelompok, garisnya), dan setiap garis berisi (tulisan, tendon).
 
@@ -1049,7 +1060,8 @@ def _schematic_rows(project: Project, tendons: Sequence[DeckTendon]) -> dict[str
             group, text = segment[0], name
         else:
             row = spans[place, t.kind][int(name[1:]) - 1]
-            group, text = name, " – ".join("ujung dek" if e == DECK_END else "PT" if e == segment_name(0) else e
+            edge = f"{num(row.offset)} m dari ujung dek" if row.offset else "ujung dek"
+            group, text = name, " – ".join(edge if e == DECK_END else "PT" if e == segment_name(0) else e
                                            for e in (row.start, row.end))
         lines = out[t.kind].setdefault(group, [])
         k = used[place, group] = used.get((place, group), -1) + 1
@@ -1062,17 +1074,20 @@ def _schematic_rows(project: Project, tendons: Sequence[DeckTendon]) -> dict[str
 
 
 def tendon_schematic(project: Project, sections: DeckSections, tendons: Sequence[DeckTendon],
-                     focus: Collection[str]) -> str:
+                     focus: Collection[str], span: int | None = None) -> str:
     """Skematik seluruh jembatan: satu garis dari angkur ke angkur untuk setiap tendon di satu web.
     Web lainnya sama.
 
     Tendon atas di atas girder, tendon bawah di bawahnya, dan nama yang sama di satu baris.
-    Tendon yang labelnya tidak ada di ``focus`` digambar pudar."""
-    blocks = sections.layout.blocks
+    Tendon yang labelnya tidak ada di ``focus`` digambar pudar. ``span``: hanya bentang itu, dengan nama segmennya."""
+    blocks, piers = sections.layout.blocks, project.piers
+    if span is not None:
+        piers = piers[span:span + 2]
+        blocks = [b for b in blocks if b.end > piers[0].station + TOL and b.start < piers[1].station - TOL]
     if not blocks:
         return ""
     left, right, row, tall = 62.0, W - 24.0, 13.0, 64.0
-    ends = [blocks[0].start, blocks[-1].end, *(p.station for p in project.piers)]
+    ends = [blocks[0].start, blocks[-1].end, *(p.station for p in piers)] if span is None else [p.station for p in piers]
     start, end = min(ends), max(ends)
     scale = (right - left) / (end - start)
     content, out, bars = _schematic_rows(project, tendons), [], []
@@ -1087,10 +1102,13 @@ def tendon_schematic(project: Project, sections: DeckSections, tendons: Sequence
         at = ((centre, "middle") if inside else (b + 6, "start") if b + 2 * half < W else (a - 6, "end"))
         line = f"H{centre - half:.1f}M{centre + half:.1f},{y:.1f}H{b:.1f}" if inside else f"H{b:.1f}"
         tip = (f"{t.label}\nSatu di web kiri, satu di web kanan\nStasiun {num(t.start)}–{num(t.end)}, "
-               f"{num(t.end - t.start)} m")
+               f"{num(t.end - t.start)} m\nDitarik dari {STRESSED[t.stressing]}")
+        color, faint = TENDON_COLOR[t.kind], 1 if strong else 0.45
+        pulled = "".join(f"M{at:.1f},{y - 4.5:.1f}V{y + 4.5:.1f}l{7 * way},-4.5z" for at, way, end in ((a, 1, "start"), (b, -1, "end"))
+                         if t.stressing in ("both", end))
         return (f'<g data-tip="{html.escape(tip)}"><path d="M{a:.1f},{y:.1f}{line}M{a:.1f},{y - 4:.1f}V{y + 4:.1f}'
-                f'M{b:.1f},{y - 4:.1f}V{y + 4:.1f}" fill="none" stroke="{TENDON_COLOR[t.kind]}" stroke-width="2" '
-                f'opacity="{1 if strong else 0.45}"/>'
+                f'M{b:.1f},{y - 4:.1f}V{y + 4:.1f}" fill="none" stroke="{color}" stroke-width="2" '
+                f'opacity="{faint}"/><path d="{pulled}" fill="{color}" opacity="{faint}"/>'
                 f'<rect x="{a:.1f}" y="{y - row / 2:.1f}" width="{b - a:.1f}" height="{row:g}" fill="transparent"/>'
                 + _text(at[0], y + 3.5, text, 10, at[1],
                         _HALO + ("" if strong else ' class="redup"')) + "</g>")
@@ -1118,10 +1136,14 @@ def tendon_schematic(project: Project, sections: DeckSections, tendons: Sequence
     for b, (stations, depth, _, _) in zip(blocks, shapes):
         edge = [(x(stations[0]), top), (x(stations[-1]), top)]
         edge += [(x(s), top + d * up) for s, d in zip(reversed(stations), reversed(depth))]
+        edge = [(min(max(p, left), right), q) for p, q in edge]
         out.append(f'<polygon points="{" ".join(f"{p:.1f},{q:.1f}" for p, q in edge)}" fill="{KIND_FILL[b.kind]}" '
                    'fill-opacity="0.6" stroke="var(--beton-tepi)" stroke-width="0.6"/>')
+        low, high = edge[0][0], edge[1][0]
+        if span is not None and high - low > 6.2 * len(name := b.name.rsplit("_", 1)[1]) + 3:
+            out.append(_text((low + high) / 2, top + 12, name, 10, extra='class="redup"'))
     bottom = rows("bottom", top + tall + 22)
-    for pier in project.piers:
+    for pier in piers:
         if start - TOL <= pier.station <= end + TOL:
             out.append(_line(x(pier.station), 4, x(pier.station), bottom, 'stroke-dasharray="8 3 2 3" opacity="0.6" '
                                                                           'pointer-events="none"'))
@@ -1348,6 +1370,154 @@ def duct_guide(section: Section, rules: CantileverRules, duct: float, zone: tupl
         notes.append(_text(x(outer) - 12, z(thick) + 24, "Baris kedua tidak muat di tebal pelat atas ini", 13, "end", _HALO))
     return (f'<svg viewBox="0 0 {width:g} {bottom + 4:.0f}" xmlns="http://www.w3.org/2000/svg" role="img" '
             f'aria-label="Arti isian letak ducting">{"".join(out)}{"".join(notes)}</svg>')
+
+
+def _names(names: Sequence[str], most: int = 9) -> str:
+    return ", ".join(names[:most]) + (f", dan {len(names) - most} lainnya" if len(names) > most else "")
+
+
+def anchor_guide(section: Section, rules: CantileverRules, duct: float, tendons: Sequence[CantileverTendon]) -> str:
+    """Letak Angkur 1 dan 2 di pelat atas dekat web kiri menurut skala, dan nomor tendon yang memakainya.
+
+    ``section`` tanpa superelevasi. ``tendons`` menurut nomornya; yang di SGPT diangkur di dalam web, jadi tidak ikut."""
+    width, deck, reach = 1000.0, 78.0, 1.35
+    inner, outer = (web_face(ring, rules.depth) for ring in (section.inner, section.outer))
+    thick, edge = section.dims.top, float(section.outer[:, 0].max())
+    spots = {"outer": (outer + (rules.outer_anchor_gap or rules.web_gap), rules.outer_anchor_depth),
+             "inner": (inner - (rules.inner_anchor_gap or rules.web_gap), rules.inner_anchor_depth)}
+    far = min(max(outer + reach, spots["outer"][0] + 0.4), edge)
+    near = max(min(inner - reach, spots["inner"][0] - 0.4), 0.0)
+    scale = width / (far - near)
+    bottom = deck + max(thick + 0.35, *(z + 0.3 for _, z in spots.values())) * scale
+
+    def x(y: float) -> float:                     # sisi kiri box digambar di kiri
+        return (far - y) * scale
+
+    def z(depth: float) -> float:
+        return deck + depth * scale
+
+    shape = "".join("M" + "L".join(f"{x(-a):.1f},{deck - b * scale:.1f}" for a, b in ring) + "Z" for ring in (section.outer, section.inner))
+    out = [f'<clipPath id="angkur-tepi"><rect x="0" y="0" width="{width:g}" height="{bottom:.1f}"/></clipPath>',
+           f'<path d="{shape}" clip-path="url(#angkur-tepi)" fill="var(--beton)" fill-opacity="0.6" fill-rule="evenodd" '
+           'stroke="var(--beton-tepi)" stroke-width="1.6"/>',
+           _text(x((inner + outer) / 2), bottom - 8, "web", 13, extra='class="redup"'),
+           _text(8, bottom - 8, "flens luar", 13, "start", 'class="redup"'),
+           _text(width - 8, bottom - 8, "flens dalam", 13, "end", 'class="redup"')]
+    laid = [(n, t) for n, t in enumerate(tendons, 1) if segment_index(t.segment)]
+    for y, depth in sorted({(t.y, t.z) for _, t in laid if near < t.y < far}):
+        out.append(f'<circle cx="{x(y):.1f}" cy="{z(depth):.1f}" r="{duct / 2 * scale:.1f}" fill="var(--seri-1)" fill-opacity="0.14" '
+                   'stroke="var(--seri-1)" stroke-width="0.9" stroke-dasharray="3 2"/>')
+    both, size = rules.anchor_places == 2, 0.6 * duct * scale + 5
+    for number, side, face, way in ((1, "outer", outer, -1), (2, "inner", inner, 1)):
+        (y, depth), odd = spots[side], rules.odd_side == side
+        mine = [f"T{n:02d}" for n, t in laid if (t.anchor[0] > (inner + outer) / 2) == (side == "outer")]
+        if not (both or odd or mine):
+            out.append(_text(x(y), z(thick) + 24, f"Angkur {number} tidak dipakai", 14, extra=f'class="redup" {_HALO}'))
+            continue
+        at, level = x(y), z(depth)
+        given = rules.outer_anchor_gap if side == "outer" else rules.inner_anchor_gap
+        text = f"{num(given if given is not None else rules.web_gap)} m" + ("" if given is not None else " (otomatis)")
+        out += [_line(x(face), deck - 26, x(face), z(thick), 'stroke-dasharray="3 3"'),
+                _line(at, deck - 26, at, level, 'stroke-dasharray="3 3"'),
+                *(f'<path d="M{v - 3:.1f},{deck - 17:.1f}l6,-6" stroke="var(--tinta)" stroke-width="1.4"/>' for v in (at, x(face))),
+                f'<path d="M{at:.1f},{deck - 20:.1f}H{x(face):.1f}" stroke="var(--tinta)" stroke-width="1"/>',
+                _text(at + 6 * way, deck - 32, f"Dari muka web {text}", 14, "end" if way < 0 else "start")]
+        side_x = at + way * (size + 20)
+        out += [f'<path d="M{side_x:.1f},{deck:.1f}V{level:.1f}m-5,0h10M{side_x - 5:.1f},{deck:.1f}h10" fill="none" stroke="var(--tinta)" stroke-width="1.2"/>',
+                _text(side_x + 7 * way, (deck + level) / 2 + 5, f"Kedalaman {num(depth)} m", 14, "end" if way < 0 else "start", _HALO)]
+        out += [f'<rect x="{at - size:.1f}" y="{level - size:.1f}" width="{2 * size:.1f}" height="{2 * size:.1f}" rx="3" '
+                'fill="var(--seri-2)" fill-opacity="0.25" stroke="var(--seri-2)" stroke-width="2"/>',
+                _text(at, level + 7, str(number), 20, extra=f'font-weight="700" {_HALO}')]
+        which = ("nomor ganjil" if odd else "nomor genap") if both else "semua nomor" if odd else f"bila Angkur {3 - number} penuh"
+        edge_x, anchor = (12.0, "start") if way < 0 else (width - 12, "end")
+        out += [_text(edge_x, bottom + 22, f"Angkur {number}, {which}", 15, anchor, 'font-weight="600"'),
+                _text(edge_x, bottom + 41, _names(mine) or "belum ada tendon", 13, anchor)]
+    return (f'<svg viewBox="0 0 {width:g} {bottom + 52:.0f}" xmlns="http://www.w3.org/2000/svg" role="img" '
+            f'aria-label="Letak angkur tendon kantilever">{"".join(out)}</svg>')
+
+
+def bottom_guide(section: Section, rules: BottomRules, duct: float, found: BottomProposal) -> str:
+    """Pelat bawah di dekat web kiri menurut skala, dengan ducting usulan dan letak kedua angkurnya.
+
+    ``section`` di segmen angkur tendon terpendek, tanpa superelevasi. Angkur tendon lain mengikuti web di segmennya."""
+    width, margin = 1000.0, 16.0
+    depth, slab = section.dims.depth, section.dims.bottom
+    inner, outer = (web_face(ring, depth - rules.height) for ring in (section.inner, section.outer))
+    spots = {place: t.anchor for place, t in reversed(list(zip(found.places, found.tendons)))}
+    high = max(z for _, z in spots.values()) + 0.5
+    scale = (width - 2 * margin) / (outer + 0.12)
+    top = 8.0
+    soffit = top + high * scale
+
+    def x(y: float) -> float:                     # sisi kiri box digambar di kiri
+        return margin + (outer + 0.12 - y) * scale
+
+    def z(height: float) -> float:
+        return soffit - height * scale
+
+    shape = "".join("M" + "L".join(f"{x(-a):.1f},{z(b + depth):.1f}" for a, b in ring) + "Z" for ring in (section.outer, section.inner))
+    out = [f'<clipPath id="bawah-tepi"><rect x="0" y="{top:g}" width="{width:g}" height="{soffit - top + 3:.1f}"/></clipPath>',
+           f'<path d="{shape}" clip-path="url(#bawah-tepi)" fill="var(--beton)" fill-opacity="0.6" fill-rule="evenodd" '
+           'stroke="var(--beton-tepi)" stroke-width="1.6"/>',
+           _line(x(0), top, x(0), soffit + 34, 'stroke-dasharray="8 3 2 3"'),
+           _text(x(0) - 5, top + 14, "as box", 12, "end", 'class="redup"'),
+           _text(x((inner + outer) / 2), top + 16, "web", 13, extra='class="redup"')]
+    for number, t in enumerate(found.tendons, 1):
+        out.append(f'<circle cx="{x(t.y):.1f}" cy="{z(t.z):.1f}" r="{duct / 2 * scale:.1f}" fill="var(--seri-2)" fill-opacity="0.3" '
+                   'stroke="var(--seri-2)" stroke-width="1.2"/>' + _text(x(t.y), z(t.z) + 4, str(number), 11))
+
+    def across(a: float, b: float, y: float, text: str, anchor: str = "middle") -> None:
+        """Ukuran mendatar dengan tulisannya di atas garis, atau di sampingnya."""
+        a, b = sorted((a, b))
+        out.append(f'<path d="M{a:.1f},{y:.1f}H{b:.1f}M{a - 3:.1f},{y + 3:.1f}l6,-6M{b - 3:.1f},{y + 3:.1f}l6,-6" '
+                   'stroke="var(--tinta)" stroke-width="1.2"/>')
+        at = (a + b) / 2 if anchor == "middle" else b + 8
+        out.append(_text(at, y - 7 if anchor == "middle" else y + 4.5, text, 13, anchor, _HALO))
+
+    def shown(value: float, given: float | None) -> str:
+        return f"{num(value)} m" + ("" if given is not None else " (otomatis)")
+
+    below = soffit + 20
+    near = max(found.tendons, key=lambda t: (t.y, -t.z))
+    thickest = min(near.y + rules.web_gap, inner)      # jaraknya diukur dari web paling tebal di sepanjang tendonnya
+    out += [_line(at, start, at, below + 5, 'stroke-dasharray="3 3"') for at, start in ((x(thickest), z(slab)), (x(near.y), z(near.z)))]
+    across(x(thickest), x(near.y), below, "")
+    out.append(_text(x(thickest), below + 21, f"Muka web{' paling tebal' if inner - thickest > 0.015 else ''} ke as ducting "
+                                              f"{num(rules.web_gap)} m", 13, "start"))
+    row = sorted((t.y for t in found.tendons if t.z == near.z), reverse=True)
+    if len(row) > 1:
+        out.append(_line(x(row[1]), z(near.z), x(row[1]), below + 5, 'stroke-dasharray="3 3"'))
+        across(x(row[0]), x(row[1]), below, f"Jarak antar-ducting {shown(found.pitch, rules.pitch)}", "start")
+    size = 0.6 * duct * scale + 5
+    for place, (y, height) in sorted(spots.items()):
+        given = (rules.first_gap, rules.first_height) if place == 1 else (rules.second_gap, rules.second_height)
+        at, level = x(y), z(height)
+        face = x(web_face(section.inner, depth - height))
+        line = level - size - 16 - (24 if place == 2 else 0)
+        out += [f'<rect x="{at - size:.1f}" y="{level - size:.1f}" width="{2 * size:.1f}" height="{2 * size:.1f}" rx="3" '
+                'fill="var(--seri-1)" fill-opacity="0.2" stroke="var(--seri-1)" stroke-width="2"/>',
+                _text(at, level + 7, str(place), 20, extra=f'font-weight="700" {_HALO}'),
+                _line(at, line - 5, at, level - size, 'stroke-dasharray="3 3"')]
+        across(face, at, line, f"Angkur {place}, dari muka web {shown(abs(at - face) / scale, given[0])}", "start")
+    side = max(x(y) for y, _ in spots.values()) + size + 14
+    for place, (y, height) in sorted(spots.items(), reverse=True):       # tinggi yang sama cukup sekali
+        level, same = z(height), len(spots) > 1 and spots[1][1] == spots[2][1]
+        if same and place == 2:
+            continue
+        given = rules.first_height if place == 1 else rules.second_height
+        out.insert(2, _line(x(y), level, side, level, 'stroke-dasharray="3 3"'))
+        out.append(f'<path d="M{side:.1f},{level:.1f}V{soffit:.1f}m-5,0h10M{side - 5:.1f},{level:.1f}h10" fill="none" stroke="var(--tinta)" '
+                   'stroke-width="1.2"/>')
+        out.append(_text(side + 7, level + 4.5, f"Tinggi angkur {'' if same or len(spots) == 1 else f'{place} '}{shown(height, given)}", 13,
+                         "start", _HALO))
+        side += 235
+    foot = soffit + 70
+    for place in sorted(spots):
+        names = [f"B{n:02d}" for n, k in enumerate(found.places, 1) if k == place]
+        out += [_text(margin, foot, f"Angkur {place}", 14, "start", 'font-weight="600"'), _text(margin + 74, foot, _names(names, 18), 13, "start")]
+        foot += 20
+    return (f'<svg viewBox="0 0 {width:g} {foot - 8:.0f}" xmlns="http://www.w3.org/2000/svg" role="img" '
+            f'aria-label="Letak tendon bawah usulan">{"".join(out)}</svg>')
 
 
 # --- pier ------------------------------------------------------------------------------
@@ -1757,6 +1927,95 @@ def alignment_plan(project: Project, sections: DeckSections) -> str:
             f'aria-label="Denah alinyemen">{"".join(out)}</svg>')
 
 
+#: Jarak di luar dek yang ikut digambar di alinyemen vertikal, terhadap panjang dek.
+ROAD = 0.3
+
+
+def grade_view(project: Project, sections: DeckSections) -> str:
+    """Alinyemen vertikal: muka dek, kelandaian setiap bagian, dan lengkung di setiap titik. Tegaknya dilebihkan."""
+    layout, points = sections.layout, sorted(project.alignment.vertical, key=lambda p: p.station)
+    lo, hi = layout.deck_start, layout.deck_end
+    if len(points) < 2 or not layout.blocks or hi - lo <= TOL:
+        return ""
+    line, reach = vertical_line(project.alignment), ROAD * (hi - lo)
+    first, last = max(lo - reach, min(lo, points[0].station)), min(hi + reach, max(hi, points[-1].station))
+    inside = [(k, p) for k, p in enumerate(points) if first - TOL <= p.station <= last + TOL]
+    left, right = 34.0, 34.0
+    scale = (NARROW - left - right) / (last - first)
+
+    def level(stations: Sequence[float]) -> np.ndarray:
+        return line.elevation(stations)
+
+    road = np.unique(np.concatenate([np.linspace(first, last, 121), np.linspace(lo, hi, 121), [p.station for p in project.piers]]))
+    height, deck = level(road), (road >= lo - TOL) & (road <= hi + TOL)
+    every = np.concatenate([height, [p.elevation for _, p in inside]])
+    bottom, peak = float(every.min()), float(every.max())
+    zoom = min(130 / (peak - bottom), 40 * scale) if peak - bottom > TOL else scale
+    base = 78 + (peak - bottom) * zoom
+
+    def x(station: float) -> float:
+        return left + (station - first) * scale
+
+    def y(value: float) -> float:
+        return base - (value - bottom) * zoom
+
+    def path(stations: Sequence[float]) -> str:
+        return " ".join(f"{x(s):.1f},{y(v):.1f}" for s, v in zip(stations, level(stations)))
+
+    foot, bold = base + 40, f'font-weight="600" {_HALO}'
+    out = [f'<polygon points="{path(road[deck])} {x(hi):.1f},{foot:.1f} {x(lo):.1f},{foot:.1f}" fill="var(--beton)" opacity="0.45"/>']
+    ends = _within([x(p.station) for p in project.piers], 76, 38, NARROW - 38)
+    for pier, place, value in zip(project.piers, ends, level([p.station for p in project.piers])):
+        at = x(pier.station)
+        out += [_line(at, y(value), at, foot, 'opacity="0.6"'),
+                f'<path d="M{at:.1f},{foot:.1f}L{place:.1f},{foot + 10:.1f}" fill="none" stroke="var(--redup)" stroke-width="0.7"/>',
+                _text(place, foot + 24, pier.id, 13, extra='font-weight="600"'),
+                _text(place, foot + 40, f"El. {num(value, 3)}", 12)]
+
+    # Garis singgung sebelum dilengkungkan, dan kelandaiannya.
+    edge = [first, *(p.station for p in points if first < p.station < last), last]
+    straight = [float(np.interp(s, [p.station for p in points], [p.elevation for p in points]))
+                if points[0].station <= s <= points[-1].station else float(level([s])[0]) for s in edge]
+    out.append(f'<polyline points="{" ".join(f"{x(s):.1f},{y(v):.1f}" for s, v in zip(edge, straight))}" fill="none" '
+               'stroke="var(--redup)" stroke-width="1.2" stroke-dasharray="6 4"/>')
+    out.append(f'<polyline points="{path(road)}" fill="none" stroke="var(--redup)" stroke-width="1.6"/>')
+    out.append(f'<polyline points="{path(road[deck])}" fill="none" stroke="var(--seri-1)" stroke-width="3.4" stroke-linejoin="round"/>')
+    for k, p in inside:
+        a, b = max(first, p.station - p.curve_length / 2), min(last, p.station + p.curve_length / 2)
+        if 0 < k < len(points) - 1 and b - a > TOL:
+            out.append(f'<polyline points="{path(np.linspace(a, b, 41))}" fill="none" stroke="var(--seri-2)" stroke-width="3.4"/>')
+            out += [f'<line x1="{x(s):.1f}" y1="{y(v) - 6:.1f}" x2="{x(s):.1f}" y2="{y(v) + 6:.1f}" stroke="var(--seri-2)" stroke-width="2"/>'
+                    for s, v in zip((a, b), level([a, b]))]
+    taken = [x(p.station) for _, p in inside]
+    for (a, za), (b, zb) in zip(zip(edge, straight), zip(edge[1:], straight[1:])):
+        if (b - a) * scale < 70:
+            continue
+        spot = next((s for s in (0.5, 0.35, 0.65) if all(abs(x(a + s * (b - a)) - v) > 74 for v in taken)), 0.5)
+        value = (zb - za) / (b - a) * 100
+        out.append(_text(x(a + spot * (b - a)), y(za + spot * (zb - za)) - 11, f"{'+' if value > 0 else ''}{num(value, 2)}%", 13, extra=bold))
+
+    for (k, p), place in zip(inside, _within(taken, 92, 50, NARROW - 50)):
+        at, top = x(p.station), y(p.elevation)
+        curve = f"L {num(p.curve_length)} m" if 0 < k < len(points) - 1 and p.curve_length else "tanpa lengkung"
+        tip = f"Titik {k + 1}\nStasiun {num(p.station, 3)}\nElevasi {num(p.elevation, 3)} m\n{curve}"
+        out += [f'<path d="M{place:.1f},50L{at:.1f},{min(62, top - 6):.1f}V{top - 6:.1f}" fill="none" stroke="var(--redup)" '
+                'stroke-width="0.7" stroke-dasharray="2 2" pointer-events="none"/>',
+                f'<circle cx="{at:.1f}" cy="{top:.1f}" r="5" fill="var(--permukaan)" stroke="var(--tinta)" stroke-width="1.8" '
+                f'data-tip="{html.escape(tip)}"/>',
+                _text(place, 14, f"Titik {k + 1}", 13, extra='font-weight="600"'),
+                _text(place, 29, f"Sta. {num(p.station)}", 12), _text(place, 44, f"El. {num(p.elevation, 3)}", 12)]
+    above, low = (float(road[deck][pick(height[deck])]) for pick in (np.argmax, np.argmin))
+    notes = [f"Muka dek tertinggi {num(float(height[deck].max()), 3)} m di stasiun {num(above, 1)}, terendah {num(float(height[deck].min()), 3)} m "
+             f"di stasiun {num(low, 1)}." if height[deck].max() - height[deck].min() > TOL else f"Muka dek datar di elevasi {num(float(height[deck][0]), 3)} m.",
+             "Biru = muka dek, oranye = lengkung, garis putus = kelandaian sebelum dilengkungkan."
+             + (f" Tegak dilebihkan {num(zoom / scale, 0)} kali." if zoom > 1.5 * scale else "")]
+    if outside := len(points) - len(inside):
+        notes[1] += f" {outside} titik berada di luar gambar."
+    out += [_text(left, foot + 66 + 17 * n, text, 12, "start", 'class="redup"') for n, text in enumerate(notes)]
+    return (f'<svg viewBox="0 0 {NARROW:g} {foot + 92:.0f}" xmlns="http://www.w3.org/2000/svg" role="img" '
+            f'aria-label="Alinyemen vertikal">{"".join(out)}</svg>')
+
+
 #: Tepi dek di diagram superelevasi. Di data, "right" adalah sisi kiri bila melihat ke stasiun naik.
 EDGES = (("Tepi kiri", "right", "var(--seri-1)"), ("Tepi kanan", "left", "var(--seri-2)"))
 
@@ -1962,6 +2221,24 @@ def _draw_card(card: _Card, top: float, wide: float) -> str:
     return "".join(out)
 
 
+def _cards(rows: Sequence[Sequence[_Card]], loads: bool, y: float, targets: Mapping[tuple[str, bool], Sequence[tuple[float, float]]],
+           wide: float, turn: float | None = None) -> list[str]:
+    """Kotak nama group beserta garis ke simbolnya: beban di atas ``y``, boundary di bawahnya. ``turn``: tinggi garisnya mulai tegak."""
+    out = []
+    for row in reversed(rows) if loads else rows:
+        tall = max(card.height for card in row)
+        y -= tall + 6 if loads else 0
+        for card in row:
+            level = y + tall - card.height if loads else y
+            start = level + card.height if loads else level
+            for m in card.marks:
+                out += [_glyph(f"M{card.x:.1f},{start:.1f}L{a:.1f},{b if turn is None else turn:.1f}V{b:.1f}", CHANGE_COLOR[m.change], 1)
+                        .replace("<path", '<path opacity="0.75" pointer-events="none"', 1) for a, b in targets[m.group, m.is_load]]
+            out.append(_draw_card(card, level, wide))
+        y += 0 if loads else tall + 6
+    return out
+
+
 def _mark_tip(m: StageMark) -> str:
     return f"{CHANGE_NAME[m.change]} {'beban' if m.is_load else 'boundary'}\n{m.group}\n{m.text}"
 
@@ -2061,19 +2338,7 @@ def stage_view(project: Project, sections: DeckSections, state: StageState, tend
             faint = ' opacity="0.6"' if m.change == "keep" else ""
             out.append(f'<g class="notasi-{m.change}" data-tip="{html.escape(_mark_tip(m))}"{faint}>{picture}</g>')
         for loads in (True, False):
-            y = 34.0 + above if loads else foot + 30
-            for row in reversed(rows(marks, True)) if loads else rows(marks, False):
-                tall = max(card.height for card in row)
-                y -= tall + 6 if loads else 0
-                for card in row:
-                    level = y + tall - card.height if loads else y
-                    start, turn = (level + card.height, top - 84) if loads else (level, foot + 20)
-                    for m in card.marks:
-                        out += [_glyph(f"M{card.x:.1f},{start:.1f}L{a:.1f},{turn:.1f}V{b:.1f}", CHANGE_COLOR[m.change], 1)
-                                .replace("<path", '<path opacity="0.75" pointer-events="none"', 1)
-                                for a, b in targets[m.group, m.is_load]]
-                    out.append(_draw_card(card, level, wide))
-                y += 0 if loads else tall + 6
+            out += _cards(rows(marks, loads), loads, 34.0 + above if loads else foot + 30, targets, wide, top - 84 if loads else foot + 20)
         foot += below + 24
     note = "Skala tegak sama dengan mendatar" if zoom == 1 else f"Tinggi digambar {num(zoom, 1)} kali"
     out.append(_text(PAD, foot + 20, f"{note}, pier tidak menurut skala tinggi. Tendon tebal = ditarik di stage ini.", 11,
