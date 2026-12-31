@@ -1,4 +1,4 @@
-// Laporan perhitungan bcat. Tata letaknya dari kelas LaTeX ``cga_document`` milik pengguna: sampul, halaman judul, verifikasi,
+// Laporan perhitungan bcat. Tata letaknya dari templat LaTeX laporan pengguna: sampul, halaman judul, verifikasi,
 // riwayat revisi, daftar, lalu bab dan lampiran bernomor dengan kepala dan kaki halaman yang sama.
 
 #let theme = rgb(20, 73, 137)

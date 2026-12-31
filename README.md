@@ -38,7 +38,7 @@ Aplikasi dipasang sekali (butuh internet), lalu berjalan lokal. Python dan git t
 |---|---|---|
 | [1] Jalankan | buka versi terpasang | tidak perlu |
 | [2] Pasang / perbarui | pasang atau ganti ke versi terbaru | perlu |
-| [3] Versi tertentu | pasang versi bertag, misalnya `v0.5.0` | perlu |
+| [3] Versi tertentu | pasang versi bertag, misalnya `v0.5.1` | perlu |
 | [4] Sekali jalan | jalankan tanpa memasang permanen | perlu |
 | [5] Di peramban | bila jendela aplikasi tidak muncul | tidak perlu |
 | [6] Hapus | lepas dari PC; berkas proyek tidak ikut terhapus | tidak perlu |
@@ -48,7 +48,7 @@ Aplikasi dipasang sekali (butuh internet), lalu berjalan lokal. Python dan git t
 | Cara | Perintah |
 |---|---|
 | Pasang permanen | `uv tool install --python 3.11 "bcat @ https://github.com/kikifadilah31/balance-cantilever-analysis-tool/archive/refs/heads/main.zip"` |
-| Versi tertentu | ganti `refs/heads/main.zip` dengan `refs/tags/v0.5.0.zip` |
+| Versi tertentu | ganti `refs/heads/main.zip` dengan `refs/tags/v0.5.1.zip` |
 | Perbarui | ulangi perintah pasang dengan tambahan `--force --reinstall-package bcat` |
 | Sekali jalan | `uvx --python 3.11 --from "bcat @ https://github.com/kikifadilah31/balance-cantilever-analysis-tool/archive/refs/heads/main.zip" bcat` |
 | Hapus | `uv tool uninstall bcat` |

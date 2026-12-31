@@ -206,11 +206,11 @@ def preset_balanced_cantilever(
 ) -> list[TendonFamily]:
     """Balanced-cantilever layout: one cantilever fan per pier + span drapes.
 
-    Defaults reproduce the SEDYATMO Bridge 1 design. ``top_segments`` is the
+    Defaults reproduce a two-pier example design. ``top_segments`` is the
     shared per-pier segment design (applied at each pier centre); ``spans`` are
     the bottom-tendon span families.
     """
-    segs = top_segments if top_segments is not None else _sedyatmo_top_segments()
+    segs = top_segments if top_segments is not None else _default_top_segments()
     families: list[TendonFamily] = []
     for i, centre in enumerate(pier_centers, start=1):
         families.append(TendonFamily(
@@ -218,11 +218,11 @@ def preset_balanced_cantilever(
             slots=segs, group=pier_group_fmt.format(i), naming="pier",
             pinned=PINNED_NONE, pattern=PATTERN_FAN, code=code, tdn_property=tdn_property,
         ))
-    families += spans if spans is not None else _sedyatmo_spans(code, tdn_property)
+    families += spans if spans is not None else _default_spans(code, tdn_property)
     return families
 
 
-def _sedyatmo_top_segments() -> list[Slot]:
+def _default_top_segments() -> list[Slot]:
     return [
         Slot("SGPT", 4, [_P(-2.0, -0.7, -2.0, -0.7), _P(-2.0, -0.9, -2.0, -0.9)], ramp=0),
         Slot("SG01", 5, [_P(-1.65, -0.7, -2.0, -0.7)]),
@@ -243,7 +243,7 @@ def _sedyatmo_top_segments() -> list[Slot]:
     ]
 
 
-def _sedyatmo_spans(code: str, tdn_property: str) -> list[TendonFamily]:
+def _default_spans(code: str, tdn_property: str) -> list[TendonFamily]:
     def span(group, pinned, base_lo, base_hi, rows):
         slots = [Slot(f"B{i:02d}", reach, [_P(*p)]) for i, (reach, p) in enumerate(rows, start=1)]
         return TendonFamily(
@@ -277,7 +277,7 @@ def _sedyatmo_spans(code: str, tdn_property: str) -> list[TendonFamily]:
 
 
 def default_spec() -> list[TendonFamily]:
-    """The SEDYATMO Bridge 1 layout — expands to the historic 104-row default."""
+    """The two-pier example layout — expands to the historic 104-row default."""
     return preset_balanced_cantilever()
 
 
@@ -303,7 +303,7 @@ def default_pier_centers() -> list[int]:
 
 def default_top_rows() -> list[dict]:
     rows = []
-    for slot in _sedyatmo_top_segments():
+    for slot in _default_top_segments():
         for p in slot.profiles:
             rows.append(dict(segment=slot.label, half_width=slot.reach, ramp=slot.ramp,
                              y_ducting=p.y_ducting, z_ducting=p.z_ducting,
@@ -313,7 +313,7 @@ def default_top_rows() -> list[dict]:
 
 def default_bottom_rows() -> list[dict]:
     rows = []
-    for fam in _sedyatmo_spans("B1", "6-22"):
+    for fam in _default_spans("B1", "6-22"):
         for slot in fam.slots:
             p = slot.profiles[0]
             rows.append(dict(span=fam.group, kind=fam.pinned, base_lo=fam.base_lo,
