@@ -104,8 +104,8 @@ def _weight(k: int) -> str:
 
 
 def _dead_tab() -> None:
-    with c.card("Penampang dengan aspal dan barrier", "layers", "Beban mati tambahan (MA) dihitung untuk jembatan yang sudah "
-                                                               "tersambung, di luar construction stage."):
+    with c.card("Penampang dengan aspal dan barrier", "layers", "Beban mati tambahan (MA) dipasang di construction stage, sesudah "
+                                                               "jembatan menerus dan traveller dibongkar."):
         c.live(lambda: c.drawing(drawings.dead_view(SESSION.results.sections.builder.base_section(), SESSION.project.loads.dead)))
         with c.fields(150):
             c.number("Tebal aspal", "loads.dead.asphalt_thickness", unit="m", hint="Termasuk pelapisan ulang")

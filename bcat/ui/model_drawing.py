@@ -17,8 +17,8 @@ from bcat.project.model import MainPier, Project
 from bcat.segmentation.alignment import place
 from bcat.segmentation.issues import num
 from bcat.segmentation.layout import TOL, Layout
-from bcat.ui.drawings import (_HALO, CARD_TEXT, CHANGE_COLOR, LOAD_CODE, PAD, W, _card_rows, _cards, _cross, _force, _glyph, _mark_tip, _pinned,
-                              _restraint, _roller, _text)
+from bcat.ui.drawings import (_HALO, CARD_TEXT, CHANGE_COLOR, LOAD_CODE, PAD, W, _card_rows, _cards, _cross, _force, _glyph, _line_load, _mark_tip, _pinned,
+                              _restraint, _roller, _text, line_level)
 
 INK = "var(--tinta)"
 #: Elemen: warna dan tebal garis.
@@ -61,6 +61,7 @@ def model_symbols(kinds: set[str]) -> list[tuple[str, str]]:
              (sm.RESTRAIN, "Dasar pier", _restraint(16, 8, INK)), (sm.STABILIZER, "Penahan ujung dek", _pinned(22, 12, -1, INK)),
              (sm.SHORING, "Perancah, pegas tekan", _prop(16, -6, INK)),
              (sm.TRAVELLER, "Beban ke bawah: TR traveller, WC beton basah, PL beban terpusat", _force(16, 2, 16, 21, INK)),
+             (sm.LINE, "Beban merata: SDL barrier dan aspal", _line_load(4, 28, 4, 21, INK, 3)),
              (sm.PRESTRESS, "Prategang", _force(4, 12, 28, 12, INK)))
     return [(name, f'<svg viewBox="0 0 32 24" width="32" height="24" xmlns="http://www.w3.org/2000/svg">{picture}</svg>')
             for kind, name, picture in drawn if kind is None or kind in kinds]
@@ -199,6 +200,12 @@ def model_view(project: Project, layout: Layout, model: BridgeModel, stage: int,
         return min(deck, key=lambda d: abs(d[0] - station))[1] if deck else top
 
     for m in marks:
+        if m.kind == sm.LINE:
+            at = [s for s in m.at if low - TOL <= s <= high + TOL]          # sepanjang elemen yang tergambar
+            (up, down), y, a, b = line_level(m.group), min(map(level, at)), across(at[0]), across(at[-1])
+            points.append(f'<g class="notasi-{m.change}" data-tip="{html.escape(_mark_tip(m))}">'
+                          + _line_load(a, b, y - up, y - down, CHANGE_COLOR[m.change] if m.change != "keep" else INK) + "</g>")
+            targets[m.group, True].append(((a + b) / 2, y - up))
         if m.kind != sm.PRESTRESS or m.change == "keep":
             continue
         half = (m.at[0] + m.at[-1]) / 2

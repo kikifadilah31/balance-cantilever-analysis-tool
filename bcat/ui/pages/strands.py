@@ -7,10 +7,11 @@ from typing import Any
 import numpy as np
 from nicegui import ui
 
-from bcat.analysis.tendon import WHEN, TendonFinding, When
+from bcat.analysis.tendon import WHEN, TendonFinding, When, strand_limits
 from bcat.segmentation.issues import num
 from bcat.ui import charts, shell
 from bcat.ui import components as c
+from bcat.ui.pages import limits
 from bcat.ui.pages.stress import no_result
 from bcat.ui.results import Results, Strands
 from bcat.ui.state import SESSION
@@ -36,13 +37,13 @@ def _limits(r: Results, found: Strands) -> None:
                 row[f.when] = f
         kinds = {t.label: KIND[t.kind] for t in r.tendons.tendons}
         rows = list(pairs.items())
-        c.plain_table(["Tendon", "Jenis", *(f"{WHEN[w]}|MPa" for w in _SHOWN), "Sisa terkecil|MPa"],
+        c.plain_table(["Tendon", "Jenis", *(f"{WHEN[w]}|MPa" for w in _SHOWN), "Sisa ke batas|MPa"],
                       [(label, kinds[label], *(c.show(row[w].value, 0) for w in _SHOWN), c.show(min(row[w].reserve for w in _SHOWN), 0))
                        for label, row in rows], left=2, tall=True,
                       wrong=lambda i, k: 2 <= k < 5 and not rows[i][1][_SHOWN[k - 2]].ok or k == 5 and any(not rows[i][1][w].ok for w in _SHOWN))
         ui.label("Sesudah dikunci: sesudah gesekan, selip angkur, dan pemendekan beton saat tendon itu ditarik. Layan: sesudah semua "
-                 "kehilangan di stage terakhir, belum termasuk tambahan tegangan akibat beban lalu lintas. Batasnya bisa diganti di tab "
-                 "Batas tegangan.").classes("teks-bantu")
+                 "kehilangan di stage terakhir, belum termasuk tambahan tegangan akibat beban lalu lintas. Batasnya bisa diganti di "
+                 "kartu paling bawah.").classes("teks-bantu")
 
 
 def _ends(r: Results) -> tuple[int | None, int]:
@@ -54,7 +55,9 @@ def _ends(r: Results) -> tuple[int | None, int]:
 
 def _along(r: Results, found: Strands) -> None:
     before, last = _ends(r)
-    stations, guess = r.solved[""].forces.stations.ravel(), r.project.prestress.fpe_ratio * r.project.materials.strand.fpu
+    strand, checks = r.project.materials.strand, r.project.checks
+    stations, guess = r.solved[""].forces.stations.ravel(), r.project.prestress.fpe_ratio * strand.fpu
+    limit = strand_limits(checks, strand.fpu, strand.fpy)["effective"]
     names = [("Sesudah rangkak jangka panjang", "one", last), *([("Saat struktur selesai", "two", before)] if before is not None else [])]
     lines = [(name, color, list(zip(stations.tolist(), found.deck.stress[k].ravel().tolist()))) for name, color, k in names]
     with c.card("f_pe sepanjang jembatan", "show_chart", "Rata-rata semua tendon yang lewat di setiap potongan."):
@@ -62,10 +65,13 @@ def _along(r: Results, found: Strands) -> None:
             for name, _, k in names:
                 here = found.deck.stress[k]
                 c.metric(name, f"{c.show(float(np.nanmin(here)), 0)}–{c.show(float(np.nanmax(here)), 0)} MPa", "terkecil sampai terbesar")
+            c.metric("Batas layan", f"{c.show(limit, 0)} MPa", f"{num(checks.strand_service)} × fpy")
             c.metric("Taksiran di halaman Tendon", f"{c.show(guess, 0)} MPa", f"{num(r.project.prestress.fpe_ratio)} × fpu")
-        c.chart(charts.deck_chart(lines, [(p.id, p.station) for p in r.project.piers], "fpe (MPa)", " MPa", 0, ("Taksiran", guess), shell.dark()),
+        c.chart(charts.deck_chart(lines, [(p.id, p.station) for p in r.project.piers], "fpe (MPa)", " MPa", 0,
+                                  [("Batas layan", limit), ("Taksiran", guess)], shell.dark()),
                 "f_pe sepanjang jembatan", "h-80").mark("grafik-fpe")
-        ui.label("Garis putus di tempat yang tidak dilewati tendon. Nilainya naik turun karena jumlah tendon yang lewat berbeda di setiap "
+        ui.label("Batas layan berlaku untuk setiap tendon sesudah semua kehilangan; cek per tendon ada di tabel di atas. Garisnya terputus "
+                 "di tempat yang tidak dilewati tendon. Nilainya naik turun karena jumlah tendon yang lewat berbeda di setiap "
                  "sambungan.").classes("teks-bantu")
 
 
@@ -119,3 +125,4 @@ def build_tab(state: dict[str, Any]) -> None:
         _capacity(r, found, state, lambda: redraw())
 
     redraw = c.live(content, "w-full gap-5")
+    limits.strands()

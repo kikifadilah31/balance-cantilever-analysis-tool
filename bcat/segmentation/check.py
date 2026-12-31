@@ -117,10 +117,57 @@ def block_volume(sections: DeckSections, block: Block, start: float, end: float)
     return volume(*areas, end - start, sections.project.rules.volume)
 
 
+def whole_volume(sections: DeckSections, block: Block) -> float:
+    """Volume beton satu ruas dek termasuk bagian solidnya, m3."""
+    return _volume_between(sections, block, block.start, block.end)
+
+
 def wet_weight(sections: DeckSections, block: Block) -> float:
     """Berat basah satu ruas dek tanpa beban terpusat, kN."""
-    points = sections.cuts(block.start, block.end)
-    return sections.project.rules.gamma_wet * sum(block_volume(sections, block, a, b) for a, b in zip(points, points[1:]))
+    return sections.project.rules.gamma_wet * whole_volume(sections, block)
+
+
+def _volume_between(sections: DeckSections, block: Block, start: float, end: float) -> float:
+    points = sections.cuts(start, end)
+    return sum(block_volume(sections, block, a, b) for a, b in zip(points, points[1:]))
+
+
+@dataclass(frozen=True)
+class SpanPart:
+    """Satu bagian bentang tengah, dari as pier kirinya sampai as pier kanannya."""
+    name: str
+    start: float
+    end: float
+    volume: float                 # m³
+    wet_weight: float             # kN, termasuk beban terpusatnya
+
+
+def span_parts(sections: DeckSections, span: int) -> list[SpanPart]:
+    """Separuh pier table, kantilever, closure, kantilever, lalu separuh pier table. Kosong bila bentangnya bukan bentang tengah."""
+    project, layout = sections.project, sections.layout
+    piers = project.piers[span:span + 2]
+    if len(piers) < 2 or not all(isinstance(p, MainPier) for p in piers):
+        return []
+    lo, hi = piers[0].station, piers[1].station
+    found: dict[str, list[tuple[Block, float, float, float]]] = {}
+    for b in sorted(layout.blocks, key=lambda b: b.start):
+        a, z = max(b.start, lo), min(b.end, hi)
+        if z - a <= TOL:
+            continue
+        loads = 0.0
+        if b.pier is None:
+            name = "Closure"
+        else:
+            table = b.kind in ("core", "end")
+            name = f"{'Pier table' if table else 'Kantilever'} {project.piers[b.pier].id}"
+            if b.kind != "core":
+                loads = sum(x.weight for x in project.piers[b.pier].point_loads if x.segment == b.index)
+        found.setdefault(name, []).append((b, a, z, loads))
+    gamma, out = project.rules.gamma_wet, []
+    for name, parts in found.items():
+        volume = sum(_volume_between(sections, b, a, z) for b, a, z, _ in parts)
+        out.append(SpanPart(name, parts[0][1], parts[-1][2], volume, volume * gamma + sum(x for *_, x in parts)))
+    return out
 
 
 def analyse(segments: Sequence[SegmentInput], rules: SegmentRules, *, capacity: float | None = None,

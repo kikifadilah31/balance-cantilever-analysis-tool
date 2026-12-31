@@ -19,16 +19,17 @@ from bcat.segmentation.sgcw import sgcw_name
 from bcat.tendon.plan import TendonPlan, unanchored
 
 Kind = Literal["pier", "pier_table", "stress", "traveller", "wet", "cast", "traveller_closure", "sgcw", "closure_wet",
-               "closure_cast", "closure_stress", "shoring_off", "fixity_off", "dismantle", "long_term"]
+               "closure_cast", "closure_stress", "shoring_off", "fixity_off", "dismantle", "barrier", "asphalt", "long_term"]
 
 #: Kode di nama stage. DSH dan DTF usulan, mengikuti pola DTR (PRD T-02 dan T-03).
 CODES: dict[str, str] = {
     "pier": "ACT", "pier_table": "ACT", "stress": "SRS", "traveller": "TRV", "wet": "WCT", "cast": "ACT",
     "traveller_closure": "TRV", "sgcw": "ACT", "closure_wet": "WCT", "closure_cast": "ACT", "closure_stress": "SRS",
-    "shoring_off": "DSH", "fixity_off": "DTF", "dismantle": "DTR", "long_term": "CSH"}
+    "shoring_off": "DSH", "fixity_off": "DTF", "dismantle": "DTR", "barrier": "SDL", "asphalt": "SDL",
+    "long_term": "CSH"}
 CODE_NAMES = {"ACT": "Elemen atau segmen diaktifkan", "SRS": "Stressing tendon", "TRV": "Traveller maju",
               "WCT": "Beton basah bekerja", "DSH": "Perancah dibongkar", "DTF": "Fiksasi sementara dilepas",
-              "DTR": "Traveller dibongkar", "CSH": "Rangkak dan susut jangka panjang"}
+              "DTR": "Traveller dibongkar", "SDL": "Beban mati tambahan dipasang", "CSH": "Rangkak dan susut jangka panjang"}
 
 Moment = tuple[float, int]        # hari, lalu urutan di hari itu
 
@@ -166,6 +167,8 @@ class _Planner:
             for i in sorted(self.sgcw):
                 self.add("shoring_off", gate, d.dismantle, span=i)
         gate = self.add("dismantle", gate, d.dismantle)
+        for work in self.project.loads.dead.works if self.project.loads else ():
+            gate = self.add(work, gate, getattr(d, work))
         self.add("long_term", gate, d.long_term)
         return self.events
 
@@ -175,6 +178,10 @@ class _Planner:
 def _joined(codes: list[str]) -> str:
     """Lebih dari tiga tempat disingkat, supaya nama stage tidak terlalu panjang."""
     return "_".join(codes if len(codes) <= 3 else [codes[0], "DLL"])
+
+
+#: Objek pekerjaan yang mengenai seluruh jembatan. Rangkak dan susut memakai lamanya.
+_AT_END = {"dismantle": "SGCL", "barrier": "BARRIER", "asphalt": "ASPAL"}
 
 
 def _names(project: Project, events: Iterable[Event]) -> list[tuple[str, str, str]]:
@@ -202,7 +209,7 @@ def _names(project: Project, events: Iterable[Event]) -> list[tuple[str, str, st
             what = {"sgcw": sgcw_name(segment) if segment else "SGSS" if whole else "SGCW", "closure_stress": whole or "SGCL",
                     "shoring_off": whole or "SGCW"}.get(kind) or f"SGCL{whole}"
         else:
-            who, what = "", "SGCL" if kind == "dismantle" else f"{project.durations.long_term:g}DAY"
+            who, what = "", _AT_END.get(kind) or f"{project.durations.long_term:g}DAY"
         out.append((code, who, what))
     return out
 

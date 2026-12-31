@@ -28,7 +28,7 @@ CEMENT = {"32.5N": ("SL", 3), "32.5R/42.5N": ("NR", 2), "42.5R/52.5N/52.5R": ("R
 AGGREGATE = {"basalt": 0, "quartzite": 1, "limestone": 2, "sandstone": 3}
 #: Strand di basis data Civil NX: nama, standar, modulus MPa.
 STRAND_DB = ("A416-270(Low)", "ASTM(S)", 196501.0)
-CASE_TYPE = {"dead": "D", "prestress": "PS", "construction": "CS", "superimposed": "D", "live": "L", "wind": "W",
+CASE_TYPE = {"dead": "D", "prestress": "PS", "construction": "CS", "erection": "D", "superimposed": "D", "live": "L", "wind": "W",
              "wind_live": "WL", "temperature": "T", "gradient": "TPG", "settlement": "STL", "temporary": "USER"}
 #: Arah :class:`~bcat.fem.model.LineLoad`: tegak global, sumbu x dan y lokal elemen dek.
 DIRECTION = {"vertical": "GZ", "longitudinal": "LX", "transverse": "LY", "global_y": "GY"}
@@ -306,6 +306,11 @@ def load_arms(p: LineLoad | PointForce) -> tuple[float, float]:
     return p.arms if isinstance(p, LineLoad) else (p.arm, p.arm)
 
 
+def load_group(p: LineLoad | PointForce) -> str:
+    """Group beban; kosong di luar construction stage."""
+    return p.group if isinstance(p, LineLoad) else ""
+
+
 def tip_moment(p: LineLoad | PointForce) -> float:
     """Momen gaya terpusat yang bekerja di depan titiknya; 0 bila tidak ada."""
     return p.moment if isinstance(p, PointForce) else 0.0
@@ -317,7 +322,7 @@ def _beam_line(p: LineLoad | PointForce) -> list[str]:
     (i, j), changes = load_arms(p), isinstance(p, LineLoad) and p.arm_end is not None
     arm = f"YES, 1, L{p.axis.upper()}, {fmt(i)}, {fmt(j)}, {'YES' if changes else 'NO'}" if i or j else "NO, LY, , , "
     out = [f"   {p.element}, BEAM, {kind}, {DIRECTION[p.direction]}, NO, {arm}, "
-           f"{', '.join(pairs + ['0'] * (8 - len(pairs)))}, , NO, 0, 0, NO, "]
+           f"{', '.join(pairs + ['0'] * (8 - len(pairs)))}, {load_group(p)}, NO, 0, 0, NO, "]
     if moment := tip_moment(p):
         out.append(f"   {p.element}, BEAM, CONMOMENT, {TURN[p.direction]}, NO, NO, LY, , , , {pairs[0]}, {fmt(moment)}, "
                    "0, 0, 0, 0, 0, 0, , NO, 0, 0, NO, ")
@@ -439,7 +444,7 @@ def _stages(model: BridgeModel) -> list[str]:
         out += _wrapped("DBNDR", list(s.boundaries_off))
         out += _wrapped("ALOAD", [f"{n}, FIRST" for n in s.loads_on])
         out += _wrapped("DLOAD", [f"{n}, FIRST" for n in s.loads_off])
-    separate = "\n".join(f"   {c.name}, ER, {c.name}" for c in model.load_cases if c.kind == "construction")
+    separate = "\n".join(f"   {c.name}, ER, {c.name}" for c in model.load_cases if c.separate)
     return [*out, "", "*STAGE-CTRL    ; Construction Stage Analysis Control Data",
             *STAGE_CONTROL.format(separate).split("\n"), ""]
 
@@ -456,8 +461,6 @@ LOADS_ONLY = ("; Hanya beban di luar construction stage dan kombinasi. Jalankan 
               "; di model yang dikirim dari aplikasi ini, dengan node dan elemen yang sama.",
               "; Jalankan satu kali: bila diulang, bebannya bertumpuk. Untuk menggantinya, hapus dulu semua kombinasi dan load case ini.",
               "; JANGAN lewat File > Import > MCT: cara itu mengganti seluruh isi model yang terbuka.")
-#: Jenis load case yang bekerja di construction stage.
-STAGED = ("dead", "prestress", "construction")
 
 
 @dataclass(frozen=True)
@@ -496,8 +499,8 @@ def write_sections(model: BridgeModel, rows: Iterable[SectionRow], section_forma
 
 
 def added_cases(model: BridgeModel) -> list[LoadCase]:
-    """Load case di luar construction stage. Berat sendiri, prategang, traveller, dan beton basah milik stage-nya."""
-    return [c for c in model.load_cases if c.kind not in STAGED]
+    """Load case di luar construction stage. Berat sendiri, prategang, traveller, beton basah, dan MA milik stage-nya."""
+    return [c for c in model.load_cases if not c.staged]
 
 
 def write_loads(model: BridgeModel, section_format: SectionFormat = "value", progress: Progress | None = None) -> str:

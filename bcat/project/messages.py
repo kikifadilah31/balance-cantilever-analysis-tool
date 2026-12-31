@@ -18,6 +18,10 @@ _FIXED = {
     "int_parsing": "Isi dengan bilangan bulat.", "int_type": "Isi dengan bilangan bulat.",
     "int_from_float": "Isi dengan bilangan bulat.",
     "string_type": "Isi dengan teks.",
+    "bool_parsing": "Isi dengan true atau false.", "bool_type": "Isi dengan true atau false.",
+    "list_type": "Isi dengan daftar.",
+    "dict_type": "Isi dengan data berisi isian bernama.", "model_type": "Isi dengan data berisi isian bernama.",
+    "model_attributes_type": "Isi dengan data berisi isian bernama.",
     "missing": "Data ini wajib ada.",
     "extra_forbidden": "Data ini tidak dikenal.",
 }

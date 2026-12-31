@@ -350,8 +350,13 @@ class _Room:
         coarse = slice(None, None, 5)
         good = self._apart(y[:, None, coarse] - others[:, 0, coarse], depth[:, None, coarse] - others[:, 1, coarse], False)
         # Yang lolos di titik jarang diperiksa di semua titik dan di antaranya, sampai ada yang lolos.
-        return next((int(k) for k in np.flatnonzero(good.all(axis=1))
-                     if self._apart(y[k] - others[:, 0], depth[k] - others[:, 1], True).all()), None)
+        return next((int(k) for k in np.flatnonzero(good.all(axis=1)) if self._clear(y[k] - others[:, 0], depth[k] - others[:, 1])), None)
+
+    def _clear(self, dy: np.ndarray, dz: np.ndarray) -> bool:
+        """Cukup jauh dari semua tendon, juga di antara titik-titiknya. Yang jarak mendatarnya saja sudah cukup di satu sisi tidak dihitung."""
+        far = self.need + 1e-9
+        near = (dy < far).any(axis=-1) & (dy > -far).any(axis=-1)
+        return bool(self._apart(dy[near], dz[near], True).all())
 
     def _apart(self, dy: np.ndarray, dz: np.ndarray, between: bool) -> np.ndarray:
         """Cukup jauh di semua titik, dan dengan ``between`` juga di antara titik-titiknya."""

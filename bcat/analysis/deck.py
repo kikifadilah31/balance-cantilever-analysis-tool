@@ -8,10 +8,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from bcat.analysis.forces import ENDS, ModelForces, deck_elements
+from bcat.analysis.forces import ENDS, Loads, ModelForces, deck_elements
 from bcat.analysis.stress import Duct, Properties, SectionCut
 from bcat.box.section_model import roles_of
-from bcat.fem.model import BridgeModel, Tendon, TimeDependent
+from bcat.fem.model import BridgeModel, HeatStrip, Material, Tendon, TimeDependent
 
 #: Koefisien s menurut kelas semen, CEB-FIP 2010 Tabel 5.1-9.
 _CEMENT = {"32.5N": 0.38, "32.5R/42.5N": 0.25, "42.5R/52.5N/52.5R": 0.20}
@@ -43,6 +43,12 @@ class EndStress:
     case_forces: np.ndarray       # [load case, gaya]
     section: Properties           # [stage] penampang yang menahan kenaikan gaya di setiap stage
     final: Properties             # penampang yang menahan beban statik
+    concrete: Material
+    gradients: dict[int, tuple[HeatStrip, ...]]           # gradien suhu di elemen ini, menurut urutan load case-nya
+
+    def heated(self, case: int, y: np.ndarray) -> np.ndarray:
+        """Tegangan swaimbang akibat gradien suhu satu load case di ketinggian ``y``, MPa."""
+        return self.cut.heated(self.gradients[case], self.concrete.modulus, self.concrete.alpha, self.final, y)
 
 
 def pulled_at(model: BridgeModel) -> dict[str, int]:
@@ -116,18 +122,19 @@ def deck_stress(model: BridgeModel, forces: ModelForces, only: Collection[tuple[
             staged = np.cumsum(cut.stress(change, section), axis=1)
             final = cut.transformed(ratio[-1])
             static = cut.stress(forces.static[:, i, k], final)
-            for c, name in enumerate(forces.cases):
-                if strips := heated.get((name, e.id)):
-                    static[c] += cut.self_equilibrating(strips, concrete.modulus, concrete.alpha, final)
+            gradients = {c: strips for c, name in enumerate(forces.cases) if (strips := heated.get((name, e.id)))}
+            for c, strips in gradients.items():
+                static[c] += cut.self_equilibrating(strips, concrete.modulus, concrete.alpha, final)
             yield EndStress(e.id, end, float(forces.stations[i, k]), cut, aging[e.material].fc, first, ages,
                             (when == stages[:, None]).any(axis=1), staged, static,
-                            forces.staged[:, :, i, k], forces.static[:, i, k], section, final)
+                            forces.staged[:, :, i, k], forces.static[:, i, k], section, final, concrete, gradients)
 
 
-def combination_factors(model: BridgeModel, names: Sequence[str], forces: ModelForces) -> tuple[np.ndarray, np.ndarray]:
+def combination_factors(model: BridgeModel, names: Sequence[str], forces: Loads) -> tuple[np.ndarray, np.ndarray]:
     """Faktor setiap kombinasi, sampai ke bebannya: ``[kombinasi, bagian stage]`` dan ``[kombinasi, load case]``."""
     known = {c.name: c for c in model.combinations}
-    column = {("stage", p): k for k, p in enumerate(forces.parts)} | {("static", c): k for k, c in enumerate(forces.cases)}
+    column = {("stage", p): k for k, p in enumerate(forces.parts)} | {(kind, c): k for kind in ("static", "spectrum")
+                                                                      for k, c in enumerate(forces.cases)}
     staged, static = np.zeros((len(names), len(forces.parts))), np.zeros((len(names), len(forces.cases)))
 
     def add(row: int, name: str, factor: float) -> None:

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import math
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, Protocol
 
 import numpy as np
 
 from bcat.analysis.deck import EndStress, combination_factors, deck_stress
-from bcat.analysis.forces import ModelForces
+from bcat.analysis.forces import Loads, ModelForces
 from bcat.analysis.limits import (GROUTED, SLENDEREST, STATES, Limits, State, limits, slenderness_factor, strength, walls)
 from bcat.analysis.stress import CORNERS, NORMAL
 from bcat.fem.model import BridgeModel
@@ -31,15 +32,15 @@ _TOL = 1e-3                       # m; ujung elemen di stasiun yang sama
 @dataclass(frozen=True)
 class Finding:
     """Yang paling dekat dengan batasnya di satu ujung elemen, untuk satu keadaan dan satu jenis tegangan."""
-    state: State
+    state: State | None           # kosong = keadaan yang tidak punya batas
     kind: Kind
     element: int
     end: str                      # "I" atau "J"
     station: float
     value: float                  # MPa, tarik positif
-    limit: float                  # MPa, selalu positif
+    limit: float | None           # MPa, selalu positif; kosong = tidak dibatasi
     cause: str                    # stage atau kombinasi
-    place: str                    # letak titiknya di penampang
+    number: int                   # nomor stress point, lihat SectionCut.numbers
     point: int                    # urutan titiknya di SectionCut
     fc: float                     # kuat tekan beton saat itu, MPa
     model: str = ""               # kunci modelnya; kosong = model lengkap
@@ -53,9 +54,18 @@ class Finding:
         return -self.value if self.kind == "compression" else self.value
 
     @property
+    def bound(self) -> float | None:
+        """Batasnya dengan tanda tegangannya: tekan negatif."""
+        return -self.limit if self.limit is not None and self.kind == "compression" else self.limit
+
+    @property
+    def place(self) -> str:
+        return f"stress point {self.number}"
+
+    @property
     def reserve(self) -> float:
         """Sisa sampai batasnya, MPa. Negatif = terlampaui."""
-        return self.limit - self.demand
+        return math.inf if self.limit is None else self.limit - self.demand
 
     @property
     def ok(self) -> bool:
@@ -101,6 +111,12 @@ class Checked:
         return Checked(self.findings + other.findings, self.issues + other.issues)
 
 
+class Aged(Protocol):
+    """Ujung elemen dengan umur betonnya."""
+    fc: float
+    ages: np.ndarray
+
+
 # --- keadaan beban ----------------------------------------------------------------------------
 
 class Situation(NamedTuple):
@@ -111,25 +127,40 @@ class Situation(NamedTuple):
     static: np.ndarray            # [load case]
 
 
+def opened_stage(model: BridgeModel) -> int:
+    """Stage terakhir sebelum rangkak jangka panjang, saat jembatan baru selesai. Tanpa stage itu: stage terakhir."""
+    long_term = [k for k, s in enumerate(model.stages) if any(e.kind == "long_term" for e in s.events)]
+    return long_term[0] - 1 if long_term else len(model.stages) - 1
+
+
+def combined_states(basic: str) -> tuple[State, ...]:
+    """Keadaan batas untuk satu kombinasi dasar, misalnya "S3"; kosong bila tegangannya tidak dibatasi."""
+    return _COMBINED.get(basic, ())
+
+
+def permanent(model: BridgeModel, forces: Loads, stage: int) -> Situation:
+    """Semua beban tetap tanpa faktor: hasil construction stage di akhir ``stage``, dan beban mati tambahan bila
+    tidak dipasang di stage."""
+    fixed = [c.name for c in model.load_cases if c.kind == "superimposed"]
+    return Situation("+".join([model.stages[stage].name, *fixed]), stage, np.ones(len(forces.parts)),
+                     np.array([float(c in fixed) for c in forces.cases]))
+
+
 def situations(model: BridgeModel, forces: ModelForces, combined: Combined | None) -> dict[State, list[Situation]]:
     """Semua yang dicek di setiap keadaan. Stage pelaksanaan ada di ``stressing`` dan ``construction``; yang mana yang
     berlaku tergantung potongannya, lihat :func:`governs`.
 
     Stage jangka panjang bukan pelaksanaan, jadi hanya dicek lewat keadaan layan."""
-    last = len(model.stages) - 1
-    long_term = [k for k, s in enumerate(model.stages) if any(e.kind == "long_term" for e in s.events)]
-    opened = long_term[0] - 1 if long_term else last
+    last, opened = len(model.stages) - 1, opened_stage(model)
     whole, nothing = np.ones(len(forces.parts)), np.zeros(len(forces.cases))
     out: dict[State, list[Situation]] = {}
     if combined is None or not combined.building:
         stages = [Situation(s.name, k, whole, nothing) for k, s in enumerate(model.stages[:opened + 1])]
         out |= {state: stages for state in _STAGED}
-        fixed = [c.name for c in model.load_cases if c.kind == "superimposed"]
-        out["permanent"] = [Situation("+".join([model.stages[last].name, *fixed]), last, whole,
-                                      np.array([float(c in fixed) for c in forces.cases]))]
+        out["permanent"] = [permanent(model, forces, last)]
     names: dict[State, list[str]] = {}
     for k in combined.result.kombinasi if combined else ():
-        for state in _COMBINED.get(k.dasar, ()):
+        for state in combined_states(k.dasar):
             names.setdefault(state, []).append(k.nama)
     for state, found in names.items():
         at = opened if state == "service3_open" else last
@@ -142,7 +173,7 @@ def governs(state: State, found: EndStress, stage: int) -> bool:
     return state not in _STAGED or (stage >= found.born and bool(found.pulled[stage]) == _STAGED[state])
 
 
-def strength_at(checks: StressChecks, state: State, found: EndStress, stage: int) -> float:
+def strength_at(checks: StressChecks, state: State, found: Aged, stage: int) -> float:
     """f'c yang membatasi, MPa: menurut umurnya selama pelaksanaan, penuh saat layan."""
     return found.fc if state in GROUTED else strength(checks, found.fc, found.ages[stage])
 
@@ -179,7 +210,7 @@ class _End:
         same = np.isclose(allowed, allowed[k])        # batas ikut umur beton; yang lain tidak sebanding dengan batas ini
         fibres = tuple(sign * float(demand[same][:, points].max()) for points in _FIBRES) if plain is None else None
         self.out.append(Finding(state, kind, f.element, f.end, f.station, sign * float(demand[k, point]), float(allowed[k]), causes[k],
-                                f.cut.place(at), at, float(strengths[k]), self.model, fibres,
+                                f.cut.numbers[at], at, float(strengths[k]), self.model, fibres,
                                 None if plain is None else float(plain[same].max())))
 
 
@@ -188,24 +219,47 @@ def duct_share(checks: StressChecks, state: State) -> float:
     return checks.grouted_duct if state in GROUTED else checks.open_duct
 
 
-def check_deck(model: BridgeModel, forces: ModelForces, combined: Combined | None, checks: StressChecks, key: str = "") -> Checked:
-    """Model lengkap: semua stage, beban tetap, Layan I, dan Layan III. Model kantilever terpanjang: kombinasi a-f.
+class Stressed(NamedTuple):
+    """Tegangan satu ujung elemen di semua situasi yang dicek sebagai satu keadaan."""
+    state: State
+    causes: list[str]
+    stress: np.ndarray            # [sebab, 3, titik]
+    strengths: list[float]        # f'c saat setiap sebab bekerja
 
-    Layan III dicek dengan hasil stage sebelum dan sesudah rangkak jangka panjang. ``key``: kunci modelnya di hasil analisis."""
+
+def stressed_ends(model: BridgeModel, forces: ModelForces, combined: Combined | None,
+                  checks: StressChecks) -> Iterator[tuple[EndStress, list[Stressed]]]:
+    """Setiap ujung elemen dek dengan semua keadaan yang dicek di sana."""
     found = {state: (rows, np.array([s.stage for s in rows]), np.array([s.staged for s in rows]), np.array([s.static for s in rows]))
              for state, rows in situations(model, forces, combined).items()}
-    findings: list[Finding] = []
-    slender: list[tuple[float, float]] = []
-
     for f in deck_stress(model, forces):
-        end = _End(f, checks, key)
-        if end.slender > SLENDEREST:
-            slender.append((end.slender, f.station))
+        out = []
         for state, (rows, stage, staged, static) in found.items():
             kept = [k for k, s in enumerate(rows) if governs(state, f, s.stage)]
             if kept:
                 stress = np.einsum("cp,pcxy->cxy", staged[kept], f.staged[:, stage[kept]]) + np.tensordot(static[kept], f.static, 1)
-                end.add(state, [rows[k].cause for k in kept], stress, [strength_at(checks, state, f, rows[k].stage) for k in kept])
+                out.append(Stressed(state, [rows[k].cause for k in kept], stress,
+                                    [strength_at(checks, state, f, rows[k].stage) for k in kept]))
+        yield f, out
+
+
+def check_deck(model: BridgeModel, forces: ModelForces, combined: Combined | None, checks: StressChecks, key: str = "") -> Checked:
+    """Model lengkap: semua stage, beban tetap, Layan I, dan Layan III. Model kantilever terpanjang: kombinasi a-f.
+
+    Layan III dicek dengan hasil stage sebelum dan sesudah rangkak jangka panjang. ``key``: kunci modelnya di hasil analisis."""
+    return check_ends(stressed_ends(model, forces, combined, checks), checks, key)
+
+
+def check_ends(ends: Iterable[tuple[EndStress, Sequence[Stressed]]], checks: StressChecks, key: str = "") -> Checked:
+    """Cek ujung-ujung elemen dari :func:`stressed_ends`."""
+    findings: list[Finding] = []
+    slender: list[tuple[float, float]] = []
+    for f, states in ends:
+        end = _End(f, checks, key)
+        if end.slender > SLENDEREST:
+            slender.append((end.slender, f.station))
+        for s in states:
+            end.add(*s)
         findings += end.out
     issues = []
     if slender:
@@ -224,7 +278,7 @@ def check_all(parts: Iterable[tuple[str, BridgeModel, ModelForces, Combined | No
 
 
 def describe(finding: Finding) -> str:
-    """``Tarik lentur 1,92 MPa, batas 1,77 MPa (Layan III ..., S3_L1_TP_S1, tepi atas kiri)``."""
+    """``Tarik lentur 1,92 MPa, batas 1,77 MPa (Layan III ..., S3_L1_TP_S1, stress point 1)``."""
     f = finding
-    return (f"{KINDS[f.kind]} {num(f.demand, 2)} MPa, batas {num(f.limit, 2)} MPa "
+    return (f"{KINDS[f.kind]} {num(f.value, 2)} MPa, batas {num(f.bound, 2)} MPa "
             f"({STATES[f.state][0]}, {f.cause}, {f.place})")

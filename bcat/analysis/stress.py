@@ -28,6 +28,8 @@ THINNEST = 0.01                   # m; sisa tebal web terkecil bila ducting meng
 #: Urutan tegangan di sumbu kedua dari belakang: lentur dan aksial, geser akibat V, geser akibat torsi.
 NORMAL, SHEAR, TORSION = range(3)
 CORNERS = ("tepi atas kiri", "tepi atas kanan", "tepi bawah kanan", "tepi bawah kiri")
+#: Stress point yang juga ada di Civil NX: 1-4 di sudut box, 5-10 di web.
+SHARED = 10
 
 
 class Duct(NamedTuple):
@@ -86,6 +88,11 @@ class SectionCut:
         self.x = np.array([x for x, _ in self.sizes.corners] + [w.face for w in self.webs])
         self.y = np.array([y for _, y in self.sizes.corners] + [w.level for w in self.webs])
 
+    @property
+    def outline(self) -> shapely.Polygon:
+        """Penampang dengan rongganya."""
+        return self._poly
+
     # --- titik cek ---------------------------------------------------------------------------
 
     @property
@@ -98,6 +105,21 @@ class SectionCut:
         low, high = self._reach
         inside = [d.y for d in self.ducts if low < d.y < high]
         return sorted({round(y, 6) for y in (*np.linspace(low, high, LEVELS), min(max(self.gross.y, low), high), *inside)})
+
+    @cached_property
+    def numbers(self) -> tuple[int, ...]:
+        """Nomor stress point setiap titik cek; di web, ganjil di kiri dan genap di kanan.
+
+        1-10 sama dengan Civil NX: sudut box, lalu batas atas web, titik berat, dan batas bawah web. Dari 11 titik tambahan aplikasi
+        ini, dari atas ke bawah: pembagian tinggi web, yang nomornya sama di semua potongan, lalu as ducting."""
+        if not self.webs:
+            return tuple(range(1, len(CORNERS) + 1))
+        low, high = self._reach
+        fixed = [high, min(max(self.gross.y, low), high), low, *np.linspace(high, low, LEVELS)[1:-1]]
+        rank: dict[float, int] = {}
+        for level in sorted({w.level for w in self.webs}, reverse=True):
+            rank[level] = next((k for k, y in enumerate(fixed) if abs(y - level) < 1e-6), len(fixed) + sum(k >= len(fixed) for k in rank.values()))
+        return (*range(1, len(CORNERS) + 1), *(len(CORNERS) + 1 + 2 * rank[w.level] + (w.side > 0) for w in self.webs))
 
     def _faces(self, level: float) -> list[tuple[float, float]]:
         """Kedua sisi setiap web pada satu ketinggian: ``(kiri, kanan)`` untuk web kiri lalu web kanan."""
@@ -184,13 +206,23 @@ class SectionCut:
         return np.stack((n / area - my * (self.y - cy) / iy - mz * (self.x - cx) / iz,
                          v * shear / iy, t * torsion), axis=-2) / 1000
 
-    def self_equilibrating(self, strips: Sequence[HeatStrip], modulus: float, alpha: float, section: Properties) -> np.ndarray:
-        """``[3, titik]``: tegangan swaimbang akibat gradien suhu, yang tidak ada di gaya dalamnya.
+    def plane(self, forces: np.ndarray, section: Properties) -> np.ndarray:
+        """Bidang tegangan lentur dan aksial ``[..., 3]``: nilainya di asal, lalu perubahannya per m ke kanan dan ke atas, MPa."""
+        n, _, _, _, my, mz = np.moveaxis(np.asarray(forces, dtype=float), -1, 0)
+        area, cx, cy, iy, iz = section
+        return np.stack((n / area + my * cy / iy + mz * cx / iz, -mz / iz, -my / iy), axis=-1) / 1000
 
-        Kedalaman diukur dari titik dek tertinggi, sama dengan Civil NX."""
+    def self_equilibrating(self, strips: Sequence[HeatStrip], modulus: float, alpha: float, section: Properties) -> np.ndarray:
+        """``[3, titik]``: tegangan swaimbang akibat gradien suhu, yang tidak ada di gaya dalamnya."""
+        out = np.zeros((3, len(self.y)))
+        out[NORMAL] = self.heated(strips, modulus, alpha, section, self.y)
+        return out
+
+    def heated(self, strips: Sequence[HeatStrip], modulus: float, alpha: float, section: Properties, y: np.ndarray) -> np.ndarray:
+        """Tegangan swaimbang itu di ketinggian ``y``. Kedalaman diukur dari titik dek tertinggi, sama dengan Civil NX."""
         top = float(self._poly.bounds[3])
         force = moment = 0.0
-        heat = np.zeros_like(self.y)
+        heat = np.zeros_like(y)
         for s in strips:
             total = s.at_top + s.at_bottom
             if total:
@@ -199,10 +231,8 @@ class SectionCut:
                 moment += f * (top - s.top - (s.bottom - s.top) / 3 * (s.at_top + 2 * s.at_bottom) / total - section.y)
         if strips:
             depths, values = zip(*((d, v) for s in strips for d, v in ((s.top, s.at_top), (s.bottom, s.at_bottom))))
-            heat = np.interp(top - self.y, depths, values, right=0.0)
-        out = np.zeros((3, len(self.y)))
-        out[NORMAL] = (force / section.area + moment * (self.y - section.y) / section.iy) / 1000 - modulus * alpha * heat
-        return out
+            heat = np.interp(top - y, depths, values, right=0.0)
+        return (force / section.area + moment * (y - section.y) / section.iy) / 1000 - modulus * alpha * heat
 
     def principal(self, stress: np.ndarray, ducts: float | None = None) -> np.ndarray:
         """Tegangan principal terbesar ``[..., titik web]`` (lingkaran Mohr, AASHTO Pers. C5.9.2.3.3-1).
@@ -217,3 +247,14 @@ class SectionCut:
             torsion = torsion * self.sizes.web / left
         half = web[..., NORMAL, :] / 2
         return half + np.hypot(half, shear + torsion)
+
+    def web_shortage(self, stress: np.ndarray, limit: np.ndarray, ducts: float) -> float:
+        """Tambahan tebal web supaya principal tarik tidak melewati batasnya, m. Negatif = masih bisa ditipiskan.
+
+        ``stress`` ``[sebab, 3, titik]``, ``limit`` ``[sebab]``. Gaya dalamnya dianggap tetap, jadi tegangan gesernya
+        berbanding terbalik dengan tebal web. Tak hingga bila tarikan lenturnya saja sudah melewati batas."""
+        web, bound = stress[..., len(CORNERS):], np.asarray(limit, dtype=float)[:, None]
+        flow = np.abs(web[..., SHEAR, :] * np.array([w.width for w in self.webs]) + web[..., TORSION, :] * self.sizes.web)
+        room = bound * (bound - web[..., NORMAL, :])              # kuadrat tegangan geser yang masih boleh
+        left = np.where(room > 0, flow / np.sqrt(np.where(room > 0, room, 1.0)), np.inf)
+        return float((left + np.array([ducts * w.ducts - w.thickness for w in self.webs])).max())

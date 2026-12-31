@@ -17,7 +17,7 @@ from bcat.project.messages import describe
 from bcat.project.model import Project, TransitionPier
 
 FORMAT = "bcat"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 14
 SUFFIX = ".bcat.json"
 
 
@@ -76,6 +76,13 @@ def _with_two_anchors(raw: dict) -> dict:
     return raw
 
 
+def _with_true_depth(raw: dict) -> dict:
+    """Skema 12: profil box di lembar precamber memakai tinggi box sebenarnya, jadi tingginya tidak lagi diisi."""
+    if isinstance(rules := raw.get("precamber"), dict):
+        rules.pop("sheet_box", None)
+    return raw
+
+
 #: ``{n: fungsi}`` mengubah isi file skema n menjadi skema n + 1.
 MIGRATIONS: dict[int, Callable[[dict], dict]] = {
     1: lambda raw: raw,                           # skema 2 hanya menambah ``arm`` yang boleh kosong
@@ -85,6 +92,12 @@ MIGRATIONS: dict[int, Callable[[dict], dict]] = {
     5: lambda raw: raw,                           # skema 6 hanya menambah ``midas`` yang boleh kosong
     6: _with_locked_in,
     7: _with_two_anchors,
+    8: lambda raw: raw,                           # skema 9 hanya menambah ``checks.live_deflection`` yang punya bawaan
+    9: lambda raw: raw,                           # skema 10 hanya menambah ``iteration`` yang punya bawaan
+    10: lambda raw: raw,                          # skema 11 hanya menambah ``precamber`` yang punya bawaan
+    11: _with_true_depth,
+    12: lambda raw: raw,                          # skema 13 hanya menambah ``rebar`` yang punya bawaan
+    13: lambda raw: raw,                          # skema 14 hanya menambah ``report`` yang punya bawaan
 }
 
 

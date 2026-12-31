@@ -1,4 +1,4 @@
-"""Hasil analisis selain gaya dek: tegangan tendon, reaksi tumpuan, gaya bearing, dan perpindahan dek di setiap stage."""
+"""Hasil analisis selain gaya dek: tegangan tendon, reaksi tumpuan, gaya bearing, dan perpindahan dek, per stage dan per beban."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ FORCES = ("FX", "FY", "FZ", "MX", "MY", "MZ")          # kN dan kNm
 MOVES = ("DX", "DY", "DZ", "RX", "RY", "RZ")           # m dan rad
 #: Urutan di dimensi terakhir :attr:`Response.links`, sumbu bearing. Tegak: tarik positif.
 LINK_FORCES = ("vertical", "transverse", "longitudinal", "torsion", "my", "mz")
+#: Bagian hasil construction stage akibat tendon. Reaksinya ada di bagian sekunder.
+TENDON = ("Tendon Primary", "Tendon Secondary")
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,36 @@ class TendonStress:
     anchor: float                 # terbesar di kedua angkur, sesudah angkurnya dikunci
     along: float                  # terbesar di sepanjang tendon, sesudah angkurnya dikunci
     effective: float              # terbesar di sepanjang tendon, sesudah semua kehilangan
+
+
+#: Hasil yang juga dibaca per beban, dan bidang di :class:`Response` yang memuat tempatnya.
+KINDS = {"reactions": "supports", "links": "bearings", "movements": "nodes"}
+
+
+@dataclass(frozen=True)
+class LoadShares:
+    """Reaksi, gaya bearing, dan perpindahan menurut bebannya, untuk load case dan kombinasi.
+
+    ``staged[jenis]`` ``[stage, bagian, tempat, 6]`` di akhir setiap stage di ``stages``; ``static[jenis]``
+    ``[load case, tempat, 6]`` di struktur stage terakhir. NaN bila tempat itu tidak bekerja. Perpindahan akibat prategang,
+    rangkak, dan susut dicatat di bagian sekundernya, karena kombinasi Kuat hanya memuat bagian itu."""
+    stages: tuple[int, ...]
+    parts: tuple[str, ...]
+    cases: tuple[str, ...]
+    staged: dict[str, np.ndarray]
+    static: dict[str, np.ndarray]
+
+    def combined(self, kind: str, stage: int, staged: np.ndarray, static: np.ndarray, loose: np.ndarray | None = None) -> np.ndarray:
+        """``[kombinasi, tempat, 6]`` dengan hasil construction stage di akhir ``stage``. ``staged`` ``[kombinasi, bagian]`` dan
+        ``static`` ``[kombinasi, load case]``: faktornya. ``loose`` ``[tempat]``: yang bagian tendonnya tidak diikutkan."""
+        out = np.tensordot(static, self.static[kind], 1)
+        if self.stages:
+            parts = self.staged[kind][self.stages.index(stage)]
+            if loose is not None and loose.any():
+                parts = parts.copy()
+                parts[np.ix_([p in TENDON for p in self.parts], loose)] = 0.0
+            out = out + np.tensordot(staged, parts, 1)
+        return out
 
 
 @dataclass(frozen=True)
@@ -34,12 +66,18 @@ class Response:
     reactions: np.ndarray
     links: np.ndarray
     movements: np.ndarray         # sejak node itu dipasang
+    loads: LoadShares | None = None                       # kosong di hasil yang lebih lama
 
     def __post_init__(self) -> None:
         stages = len(self.reactions)
-        for name, places in (("reactions", self.supports), ("links", self.bearings), ("movements", self.nodes)):
-            if (found := getattr(self, name).shape) != (stages, len(places), 6):
-                raise ValueError(f"ukuran {name} {found}, seharusnya {(stages, len(places), 6)}")
+        for name, field in KINDS.items():
+            places, more = len(getattr(self, field)), self.loads
+            wanted = [(getattr(self, name), (stages, places, 6))]
+            if more:
+                wanted += [(more.staged[name], (len(more.stages), len(more.parts), places, 6)), (more.static[name], (len(more.cases), places, 6))]
+            for values, shape in wanted:
+                if values.shape != shape:
+                    raise ValueError(f"ukuran {name} {values.shape}, seharusnya {shape}")
 
 
 def support_nodes(model: BridgeModel) -> list[int]:

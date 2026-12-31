@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
@@ -13,37 +12,29 @@ from typing import Any
 import numpy as np
 from nicegui import run, ui
 
-from bcat.analysis import control, store
-from bcat.analysis.check import check_deck
+from bcat.analysis import store
 from bcat.analysis.forces import COMPONENTS, ENDS, ModelForces
-from bcat.fem.midas import runner, sender
-from bcat.fem.midas.client import Midas, MidasError
-from bcat.fem.midas.results import read_controls, read_response
+from bcat.fem.midas import runner
+from bcat.fem.midas.client import MidasError
 from bcat.fem.model import BridgeModel
-from bcat.loads.combine import Combined
-from bcat.project.model import StressChecks
 from bcat.segmentation.issues import joined, warning
 from bcat.ui import components as c
 from bcat.ui import files
-from bcat.ui.civil import ACTIVITY, ask, connect, connection, duration, inside, model_folder, report_area, work
-from bcat.ui.pages import reactions, strands, stress
+from bcat.ui.civil import ACTIVITY, ask, connection, duration, may_close, model_folder, opened, report_area, work
+from bcat.ui.pages import forces as internal
+from bcat.ui.pages import iterate, reactions, strands, stress
+from bcat.ui.runs import Record, Runner, default_name, details, new_mark, other_owner, remind, settle_name, shown, stored, tell_solved
 from bcat.ui.state import SESSION
 
-log = logging.getLogger(__name__)
 MODELS = {"all": "Lengkap dan kantilever", "full": "Lengkap saja"}
 OWNER = "analisis"
-#: Cadangan model buatan aplikasi sendiri, ditimpa setiap kali.
-OWN_BACKUP = "sebelum_analisis.mct"
+STATES = {"": "Sesuai desain sekarang", "design": "Desain lama", "combinations": "Kombinasi di Civil NX masih lama"}
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
 
 
 def moment(when: datetime) -> str:
     """``26 Des 2026 14.20``."""
     return f"{when.day} {MONTHS[when.month - 1]} {when.year} {when:%H.%M}"
-
-
-def _default_name() -> str:
-    return store.clean_name(files.file_name(""))
 
 
 def _chosen(state: dict[str, Any]) -> dict[str, tuple[str, BridgeModel]]:
@@ -53,7 +44,7 @@ def _chosen(state: dict[str, Any]) -> dict[str, tuple[str, BridgeModel]]:
     return {key: found[key] for key in sorted(kept, key=lambda key: not key)}
 
 
-def _blocked() -> bool:
+def blocked() -> bool:
     return SESSION.results.model is None or any(i.level == "error" for i in SESSION.results.model_issues)
 
 
@@ -94,7 +85,7 @@ def _folder() -> None:
             found.append(warning(f"Folder ini ada di {cloud}", "setiap analisis menulis ratusan MB, dan semuanya akan diunggah. "
                                  "Sebaiknya pilih folder lain."))
         c.issue_list(found)
-        base = here.name or _default_name()
+        base = here.name or default_name()
         names = [base + key + store.MODEL_SUFFIX for key in SESSION.results.analysable] + [base + store.SUFFIX]
         if not problem:
             ui.label(f"Isinya: {', '.join(names)}, file analisis dari Civil NX, dan subfolder {store.BACKUP} untuk model lain yang "
@@ -105,7 +96,7 @@ def _folder() -> None:
             folder = ui.input("Alamat folder", value=SESSION.project.midas.folder, placeholder=files.suggested_folder()
                               or r"D:\Proyek\Jembatan A\MIDAS").props("debounce=600 autocomplete=off spellcheck=false").classes(
                                   "grow min-w-[260px]").mark("folder-model").without_auto_validation()
-            name = ui.input("Nama model", value=SESSION.project.midas.name, placeholder=_default_name()).props(
+            name = ui.input("Nama model", value=SESSION.project.midas.name, placeholder=default_name()).props(
                 "debounce=600 autocomplete=off spellcheck=false").classes("w-56").mark("nama-model").without_auto_validation()
         with ui.row().classes("items-center gap-3"):
             if files.can_pick_folder():
@@ -122,132 +113,136 @@ def _folder() -> None:
 
 # --- menjalankan ---------------------------------------------------------------------------
 
-async def _settle_name(folder: Path, keys: tuple[str, ...]) -> str | None:
-    """Nama yang boleh ditulis di ``folder``. Model yang bukan tulisan terakhir aplikasi ini ditanyakan dulu."""
-    name = SESSION.project.midas.name or _default_name()
-    try:
-        old = store.current(str(folder), name) or store.Analysis()
-    except store.StoreError:
-        old = store.Analysis()
-    paths = [store.model_path(folder, name, key) for key in keys]
-    changed = [p.name for p in paths if not old.knows(p)]
-    mine = str(SESSION.path or "")
-    why = []
-    if changed:
-        why.append(f"{joined(changed)} di folder itu bukan tulisan terakhir aplikasi ini: dibuat di tempat lain, atau sudah Anda "
-                   "ubah di Civil NX. Bila diganti, isinya hilang.")
-    if old.project and mine and old.project != mine:
-        why.append(f"Nama ini dipakai proyek lain, {old.project}. Bila diganti, hasil analisis proyek itu hilang.")
-    if why:
-        other = store.free_name(folder, name, keys)
-        answer = await ask("Model dengan nama itu sudah ada", "\n\n".join(why), "Ganti", f"Simpan sebagai {other}")
-        if answer is None:
-            return None
-        if answer != "Ganti":
-            name = other
-    SESSION.set_midas(str(folder), name)
-    return name
-
-
-async def _analyse(state: dict[str, Any]) -> None:
-    jobs, kind, r = _chosen(state), SESSION.project.modelling.section_format, SESSION.results
-    everything = tuple(r.analysable)
+async def analyse(state: dict[str, Any]) -> None:
+    jobs, r = _chosen(state), SESSION.results
     if (folder := await model_folder()) is None:
         return
-    ACTIVITY.say("Menghubungi Civil NX")
-    api, version, contents = await run.io_bound(connect)
-    opened = await run.io_bound(runner.marked, api) if contents else ""
-    if (name := await _settle_name(folder, tuple(jobs))) is None:
+    now = await opened()
+    if (name := await settle_name(folder, SESSION.project.midas.name or default_name(), tuple(jobs))) is None:
         return
-    saved = None
-    if contents:
-        saved = folder / store.BACKUP / (OWN_BACKUP if opened else f"civilnx_{datetime.now():%Y%m%d_%H%M%S}.mct")
-        if not opened and not await ask(
-                "Model di Civil NX tidak kosong",
-                f"Model yang terbuka berisi {inside(contents)}. Model itu akan ditutup dan diganti model baru. Cadangannya disimpan "
-                f"dulu di {saved}. Perubahan yang belum disimpan di Civil NX hanya ada di cadangan itu.", "Cadangkan dan ganti"):
-            return
-    target, mine = store.result_path(folder, name), str(SESSION.path or "")
-    mark = f"bcat {uuid.uuid4().hex[:12]}"
-
-    def first() -> None:
-        """Kosongkan Civil NX untuk model pertama."""
-        if (sender.model_contents(api), runner.marked(api) if contents else "") != (contents, opened):
-            raise MidasError("Model lain baru saja dibuka di Civil NX, jadi tidak ada yang ditulis. Jalankan lagi.")
-        if saved:
-            ACTIVITY.say("Mencadangkan model yang terbuka")
-            saved.unlink(missing_ok=True)
-            sender.backup(api, saved, "Simpan model itu dari Civil NX, buka model baru yang kosong, lalu jalankan lagi.")
-            ACTIVITY.tell(f"Cadangan model yang tadi terbuka: {saved}" + (" (ditimpa saat analisis berikutnya)" if opened else ""),
-                          "inventory_2", "grey")
-            sender.start_new(api)
-
-    def following() -> None:
-        """Tutup model yang baru saja selesai dan tersimpan."""
-        if runner.marked(api) != mark:
-            raise MidasError("Model yang terbuka di Civil NX diganti saat analisis berjalan, jadi analisis berikutnya tidak "
-                             "dijalankan. Jalankan lagi.")
-        sender.start_new(api)
-
-    try:
-        record = store.current(str(folder), name) or store.Analysis()
-    except store.StoreError:
-        record = store.Analysis()
-    record = replace(record, project=mine or record.project, models={k: v for k, v in record.models.items() if k in everything})
-
-    def keep(path: Path) -> None:
-        nonlocal record
-        record = record.written(path)
-        store.save(record, target)
+    SESSION.set_midas(str(folder), name)
+    if (leave := await may_close(now, folder, "diganti model baru")) is None:
+        return
+    record, civil = Record(folder, name, r), Runner(now, leave, new_mark())
 
     def one(k: int, key: str) -> None:
-        nonlocal record
-        (title, model), path = jobs[key], store.model_path(folder, name, key)
-        forces = runner.analyse(
-            api, model, kind, path, mark, following if k else first,
-            lambda text, share: ACTIVITY.say(f"{title}: {text[:1].lower()}{text[1:]}", (k + share) / len(jobs)), lambda: keep(path))
-        record = replace(record, models={**record.models, key: forces})
-        keep(path)                                # gayanya aman lebih dulu
-        ACTIVITY.say(f"{title}: membaca tabel tegangan")
-        try:
-            forces = _controls(api, model, forces, r.combined_in(key), r.project.checks)
-            record = replace(record, models={**record.models, key: forces})
-            keep(path)
-        except Exception as exc:                  # hanya pemeriksaan; gayanya tetap dipakai
-            log.exception("kontrol tegangan gagal")
-            ACTIVITY.tell(f"{title}: tegangannya tidak bisa dibandingkan dengan Civil NX. {exc}", "error", "warning")
-        if not key:
-            ACTIVITY.say(f"{title}: membaca tendon, reaksi, dan perpindahan")
-            try:
-                forces = replace(forces, response=read_response(api, model))
-                record = replace(record, models={**record.models, key: forces})
-                keep(path)
-            except Exception as exc:              # tab lain tetap bisa dipakai
-                log.exception("tendon dan reaksi gagal dibaca")
-                ACTIVITY.tell(f"{title}: tendon, reaksi, dan perpindahannya tidak terbaca. {exc}", "error", "warning")
-        ACTIVITY.tell(f"{title}: selesai dalam {duration(forces.seconds)}, {len(forces.cases)} load case dan {len(forces.stages)} "
-                      "stage terbaca.", "check_circle", "positive")
+        forces = civil.solve(r, key, record, store.model_path(folder, name, key),
+                             lambda text, share: ACTIVITY.say(text, (k + share) / len(jobs)))
+        details(now.api, r, key, forces, record)
+        tell_solved(jobs[key][0], forces)
 
     for k, key in enumerate(jobs):
         try:
             await run.io_bound(one, k, key)
         finally:
-            SESSION.announce()                    # hasil yang sudah selesai langsung tampil, juga bila berikutnya gagal
-    if SESSION.dirty:
-        ACTIVITY.tell("Simpan proyeknya, supaya letak folder dan hasil ini diingat.")
+            await shown(folder, name)             # hasil yang sudah selesai langsung tampil, juga bila berikutnya gagal
+    remind()
+
+
+# --- membaca lagi ----------------------------------------------------------------------------
+
+async def reread(state: dict[str, Any]) -> None:
+    """Hasil model yang sudah dianalisis, tanpa menghitung ulang: yang terbuka di Civil NX, atau yang ada di folder model."""
+    jobs, kind, r = _chosen(state), SESSION.project.modelling.section_format, SESSION.results
+    if (folder := await model_folder()) is None:
+        return
+    now = await opened()
+    name = SESSION.project.midas.name or default_name()
+    if (owner := other_owner(stored(folder, name))) and await ask("Nama itu sudah dipakai", owner, "Ganti") is None:
+        return
+    paths = {key: store.model_path(folder, name, key) for key in jobs}
+    when = {key: runner.analysed(path) if path.is_file() else None for key, path in paths.items()}
+    kept = [key for key in jobs if when[key]]
+    here = next((key for key, (_, model) in jobs.items() if runner.alike(now.contents, model)), None)
+    # Bila ada model lain yang perlu dibuka, yang terbuka ikut dibaca dari filenya, supaya model lengkap tetap yang terakhir.
+    tries: list[tuple[str, Path | None]] = [(here, None)] if here is not None and (here not in kept or kept == [here]) else []
+    tries += [(key, paths[key]) for key in kept]
+    record, done, leave = Record(folder, name, r), set[str](), None
+
+    def one(k: int, key: str, path: Path | None) -> None:
+        title, model = r.analysable[key]
+        if path:
+            ACTIVITY.say(f"{title}: membuka {path.name} di Civil NX", k / len(tries))
+            runner.open_model(now.api, path)
+        forces, same = runner.reread(
+            now.api, model, kind, folder / store.BACKUP / f"mencocokkan_{uuid.uuid4().hex[:8]}.mct",
+            lambda text, share: ACTIVITY.say(f"{title}: {text[:1].lower()}{text[1:]}", (k + share) / len(tries)), path)
+        old = record.found.models.get(key)
+        forces = replace(forces, when=when[key] or forces.when)
+        if old and old.design == forces.design:
+            forces = replace(forces, seconds=old.seconds, controls=old.controls, response=old.response)
+        record.put(key, forces)
+        if not same:
+            ACTIVITY.tell(f"{title}: kombinasi di model itu berbeda dari desain sekarang. Yang dipakai kombinasi dari desain, dan "
+                          "tegangannya tidak dibandingkan dengan Civil NX.", "error", "warning")
+        details(now.api, r, key, forces, record, same)
+        done.add(key)
+        ACTIVITY.tell(f"{title}: terbaca tanpa menghitung ulang, {len(forces.cases)} load case dan {len(forces.stages)} stage. "
+                      f"Dianalisis {moment(forces.when)}.", "check_circle", "positive")
+
+    for k, (key, path) in enumerate(tries):
+        if key in done:
+            continue
+        if path and leave is None:
+            if (leave := await may_close(now, folder, f"{path.name} dibuka")) is None:
+                return
+            await run.io_bound(leave)
+        try:
+            await run.io_bound(one, k, key, path)
+        except MidasError as exc:
+            if path or key not in kept:           # selain itu, filenya dicoba sesudah ini
+                ACTIVITY.tell(f"{r.analysable[key][0]}: {exc}", "cancel", "negative")
+        finally:
+            await shown(folder, name)
+    for key in jobs:
+        if key not in done and key not in dict(tries):
+            why = "file analisis Civil NX-nya sudah tidak ada" if paths[key].is_file() else f"{paths[key].name} belum ada"
+            ACTIVITY.tell(f"{jobs[key][0]}: {why} di folder model, jadi hasilnya tidak bisa dibaca. Jalankan analisis.", "cancel", "negative")
+    if done:
+        SESSION.set_midas(str(folder), name)
+        remind()
+
+
+async def _show(key: str) -> None:
+    """Buka satu model di Civil NX, beserta hasilnya."""
+    here = SESSION.project.midas
+    path = store.model_path(here.folder, here.name or default_name(), key)
+    if not here.folder or not path.is_file():
+        raise MidasError(f"{path.name} belum ada di folder model. Jalankan analisis lebih dulu.")
+    now = await opened()
+    if (leave := await may_close(now, path.parent, f"{path.name} dibuka")) is None:
+        return
+
+    def turn() -> None:
+        leave()
+        ACTIVITY.say(f"Membuka {path.name} di Civil NX", 0.5)
+        runner.open_model(now.api, path)
+    await run.io_bound(turn)
+    if when := runner.analysed(path):
+        ACTIVITY.tell(f"{path.name} terbuka di Civil NX, beserta hasil analisis {moment(when)}.", "check_circle", "positive")
+    else:
+        ACTIVITY.tell(f"{path.name} terbuka di Civil NX tanpa hasil, karena file analisisnya sudah tidak ada di folder model.",
+                      "error", "warning")
+    if old := SESSION.results.behind.get(key):
+        ACTIVITY.tell(f"{path.name} masih memakai {'desain' if old == 'design' else 'kombinasi'} yang lama. Jalankan analisis lagi "
+                      "supaya sama dengan aplikasi ini.", "error", "warning")
 
 
 def _run() -> None:
     state = c.view_state("analisis", model="all")
 
     def ready() -> bool:
-        return not _blocked()
+        return not blocked()
 
     def pick(e: Any) -> None:
         state["model"] = e.value
 
+    def models() -> None:
+        for key, (title, _) in SESSION.results.analysable.items():
+            ui.menu_item(title, on_click=lambda key=key: work(OWNER, ready, lambda: _show(key))).mark(f"model{key or '_lengkap'}")
+
     def notes() -> None:
-        if _blocked():
+        if blocked():
             ui.label("Modelnya belum bisa dianalisis. Kesalahannya ada di halaman Kirim ke MIDAS.").classes("text-sm")
             return
         if len(SESSION.results.analysable) == 1:
@@ -257,18 +252,24 @@ def _run() -> None:
             old = SESSION.results.analysis
         except store.StoreError:
             old = None
-        if old and old.models:
-            ui.label(f"Analisis terakhir butuh {duration(sum(m.seconds for m in old.models.values()))} untuk {len(old.models)} "
-                     "model.").classes("teks-bantu").mark("lama-analisis")
+        known = [m.seconds for m in old.models.values() if m.seconds] if old else []
+        if known:
+            ui.label(f"Analisis terakhir butuh {duration(sum(known))} untuk {len(known)} model.").classes("teks-bantu").mark("lama-analisis")
 
     with c.card("Analisis di Civil NX", "play_circle"):
-        with ui.row().classes("items-center gap-x-5 gap-y-2"):
-            if len(SESSION.results.analysable) > 1:
-                ui.toggle(MODELS, value=state["model"], on_change=pick).props(
-                    'no-caps unelevated padding="4px 12px"').mark("pilih-analisis")
-            button = c.button("Jalankan analisis", "play_arrow", lambda: work(OWNER, ready, lambda: _analyse(state)),
+        if len(SESSION.results.analysable) > 1:
+            ui.toggle(MODELS, value=state["model"], on_change=pick).props(
+                'no-caps unelevated padding="4px 12px"').mark("pilih-analisis")
+        with ui.row().classes("items-center gap-x-3 gap-y-2"):
+            button = c.button("Jalankan analisis", "play_arrow", lambda: work(OWNER, ready, lambda: analyse(state)),
                               main=True).mark("analisis")
-        report_area(OWNER, button, ready)
+            again = c.button("Baca hasil", "download", lambda: work(OWNER, ready, lambda: reread(state))).mark("baca-hasil")
+            with c.button("Buka di Civil NX", "launch", None).props("icon-right=arrow_drop_down").mark("buka-model") as show, ui.menu():
+                c.live(models, "gap-0")
+            c.button("Buka file hasil", "folder_open", files.open_results).mark("buka-hasil")
+        ui.label("Baca hasil dan Buka di Civil NX memakai model yang sudah dianalisis, tanpa menghitung ulang. Buka file hasil tidak "
+                 "memerlukan Civil NX.").classes("teks-bantu")
+        report_area(OWNER, button, ready, again, show)
         connection()
         ui.label("Buka Civil NX, lalu klik Apps > Connect. Aplikasi mengirim modelnya, menyimpannya di folder di atas, "
                  "menjalankan analisis, lalu membaca gayanya. Selama itu Civil NX jangan dipakai; halaman lain di aplikasi ini "
@@ -288,12 +289,6 @@ def _extreme(m: ModelForces) -> str:
     return f"{c.show(float(values[i, k]), 0)} kNm di elemen {m.elements[i]} ujung {ENDS[k]}, sta {c.show(float(m.stations[i, k]), 1)}"
 
 
-def _controls(api: Midas, model: BridgeModel, forces: ModelForces, combined: Combined | None, checks: StressChecks) -> ModelForces:
-    """Tambahkan tabel tegangan Civil NX di potongan yang menentukan."""
-    wanted = control.wanted(model, forces, combined, check_deck(model, forces, combined, checks))
-    return replace(forces, controls=read_controls(api, model, wanted))
-
-
 def _saved() -> None:
     r = SESSION.results
     try:
@@ -310,12 +305,11 @@ def _saved() -> None:
 
     old = [m for key, m in found.models.items() if key in r.analysable and not r.up_to_date(key, m)]
     if old:
-        c.issue_list([warning("Hasil ini dari desain lama", "desainnya sudah berubah sejak dianalisis. Jalankan analisis lagi, atau "
-                              "kembalikan desainnya dengan Undo.")])
-    rows = []
+        c.issue_list([warning("Hasil ini dari desain lama", "desainnya, atau cara aplikasi membuat modelnya, sudah berubah sejak "
+                              "dianalisis. Jalankan analisis lagi, atau kembalikan desainnya dengan Undo.")])
+    rows, behind = [], r.behind
     for key, m in sorted(found.models.items()):
-        state = "Sesuai desain sekarang" if r.up_to_date(key, m) else "Desain lama"
-        rows.append((title(key), state, moment(m.when), *(str(len(x)) for x in (m.elements, m.cases, m.stages))))
+        rows.append((title(key), STATES[behind.get(key, "")] if key in r.analysable else "-", moment(m.when), *(str(len(x)) for x in (m.elements, m.cases, m.stages))))
     c.plain_table(["Model", "Keadaan", "Dianalisis", "Elemen dek", "Load case", "Stage"], rows, left=3)
     if noted := [warning(title(key), text)
                  for key, m in sorted(found.models.items()) for text in m.warnings]:
@@ -327,7 +321,13 @@ def _saved() -> None:
     ui.label("Untuk dicocokkan dengan tabel Beam Force di Civil NX, load Summation (CS).").classes("teks-bantu")
 
 
-def _state_line() -> None:
+def _state(text: str, fine: bool, name: str = "keadaan-hasil") -> None:
+    with ui.row().classes("items-start gap-2 no-wrap"):
+        ui.icon("check_circle" if fine else "error", color="positive" if fine else "warning", size="xs").classes("mt-0.5")
+        ui.label(text).classes("text-sm").mark(name)
+
+
+def state_line() -> None:
     """Hasil yang sedang ditampilkan, di semua tab."""
     r = SESSION.results
     try:
@@ -337,11 +337,19 @@ def _state_line() -> None:
     if found is None or not found.models:
         return
     when = moment(max(m.when for m in found.models.values()))
-    current = len(r.solved) == len([k for k in found.models if k in r.analysable])
-    with ui.row().classes("items-center gap-2 no-wrap"):
-        ui.icon("check_circle" if current else "error", color="positive" if current else "warning", size="xs")
-        ui.label(f"Hasil {when}, " + ("sesuai desain sekarang." if current else "dari desain lama. Jalankan analisis lagi.")).classes(
-            "text-sm").mark("keadaan-hasil")
+    if not r.analysable:
+        _state(f"Hasil {when}. Belum tampil, karena desain sekarang belum bisa dibuat menjadi model.", False)
+        return
+    fits, stale = ([title for key, (title, _) in r.analysable.items() if key in found.models and (key in r.solved) is ok] for ok in (True, False))
+    if not stale:
+        state = f"Hasil {when}, sesuai desain sekarang."
+    elif not fits:
+        state = f"Hasil {when}, dari desain lama. Jalankan analisis lagi."
+    else:
+        state = f"Hasil {when}. Yang tampil hanya {joined(fits)}: hasil model {joined(stale)} dari desain lama. Jalankan analisis lagi."
+    _state(state, not stale)
+    if not stale and (text := r.reminder):
+        _state(text, False, "peringatan-kombinasi")
 
 
 def _analysis_tab(state: dict[str, Any]) -> None:
@@ -362,14 +370,17 @@ TABS: dict[str, tuple[str, Callable[[dict[str, Any]], None]]] = {
     "analisis": ("Analisis", _analysis_tab),
     "lentur": ("Tegangan lentur", lambda state: stress.build_tab(state, "lentur")),
     "web": ("Principal stress web", lambda state: stress.build_tab(state, "web")),
+    "gaya": ("Gaya dalam", lambda state: internal.build_tab()),
     "tendon": ("Tendon", strands.build_tab),
-    "reaksi": ("Reaksi dan perpindahan", lambda state: reactions.build_tab()),
-    "batas": ("Batas tegangan", lambda state: stress.build_limits())}
+    "reaksi": ("Reaksi perletakan", lambda state: reactions.build_tab("reactions")),
+    "bearing": ("Gaya bearing", lambda state: reactions.build_tab("links")),
+    "perpindahan": ("Perpindahan", lambda state: reactions.build_tab("movements")),
+    "iterasi": ("Iterasi", iterate.build_tab)}
 
 
 def build() -> None:
     c.page_title("Hasil Analisis", "Analisis di Civil NX, tegangan terhadap batasnya, reaksi, dan perpindahan", "query_stats")
-    c.live(_state_line)
+    c.live(state_line)
     state = c.view_state("hasil", tab="analisis")
 
     @ui.refreshable

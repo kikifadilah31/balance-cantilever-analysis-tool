@@ -11,20 +11,22 @@ from nicegui import app, ui
 from bcat import __version__
 from bcat.project import storage
 from bcat.ui import files, shell
-from bcat.ui.pages import analysis, combinations, layout, loads, material, midas, preview, project, section, segmentation, stages, tendon
+from bcat.ui.claude import dialog, door
+from bcat.ui.pages import analysis, combinations, deliverables, layout, loads, material, midas, precamber, preview, project, rebar, section, segmentation, stages, tendon
 from bcat.ui.state import SESSION
 
 PAGES = {"/": project.build, "/material": material.build, "/tata-letak": layout.build,
          "/penampang": section.build, "/segmentasi": segmentation.build, "/tendon": tendon.build,
          "/stage": stages.build, "/pembebanan": loads.build, "/kombinasi": combinations.build, "/kirim": midas.build,
-         "/hasil": analysis.build, "/pratinjau": preview.build}
+         "/hasil": analysis.build, "/tulangan": rebar.build, "/precamber": precamber.build, "/pratinjau": preview.build,
+         "/gambar-laporan": deliverables.build}
 
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" '
            'fill="#1f4e79"/><path d="M3 11h26v3q-6 1-9 6h-8q-3-5-9-6zM13 20h6v7h-6z" fill="#fff"/></svg>')
 
 
 def root() -> None:
-    shell.frame(PAGES)
+    shell.frame(PAGES, (("Sambungan Claude…", dialog.show),))
 
 
 #: Hanya komputer ini yang bisa membuka aplikasinya. Proyek dan sambungan Civil NX tidak terbuka ke jaringan.
@@ -51,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     files.MODE["native"] = not arg.browser
+    door.install()
     if not arg.browser:
         # Jendela native tidak bisa menunggu jawaban halaman, jadi selalu bertanya sebelum ditutup.
         app.native.window_args["confirm_close"] = True

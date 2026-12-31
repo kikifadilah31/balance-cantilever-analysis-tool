@@ -12,7 +12,7 @@ import math
 import re
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from bcat.box.box_girder_logic import BoxGirderParams
 from bcat.box.psc_1cell import DEFAULT_SECTION, PSCBox1Cell
@@ -488,7 +488,7 @@ class CantileverPrestress(Model):
 
 class StressChecks(Model):
     """Koefisien batas tegangan beton dan tendon di hasil analisis, AASHTO LRFD 2020 dalam MPa. Tarik beton dan principal
-    dikali akar f'c.
+    dikali akar f'c. Batas lendutan beban hidup ikut di sini.
 
     Batas konstruksi yang lebih longgar, 0,58 dan 0,33, berlaku bila "Other Loads" ikut (Tabel 5.12.5.3.3-1)."""
     early_strength: Annotated[float, Field(gt=0, le=1)] = 0.7      # f'ci / f'c sebelum mature_age
@@ -510,6 +510,16 @@ class StressChecks(Model):
     strand_service: Positive = 0.80               # terhadap fpy
     open_duct: Annotated[float, Field(ge=0, le=1)] = 1.0           # bagian diameter ducting yang mengurangi tebal web
     grouted_duct: Annotated[float, Field(ge=0, le=1)] = 0.5
+    live_deflection: Positive = 800.0             # batas lendutan beban hidup L / nilai ini; 1000 bila ada trotoar
+
+
+class IterationRules(Model):
+    """Yang dicari di tab Iterasi, dan batas pencariannya (:mod:`bcat.analysis.iterate`)."""
+    tendons: bool = True                          # jumlah tendon bawah
+    webs: bool = True                             # tebal web
+    web_step: Positive = 0.05                     # kelipatan tebal web, m
+    web_least: Positive = 0.30                    # web paling tipis, m
+    spare: NonNegative = 0.0                      # sisa tegangan sampai batasnya, MPa
 
 
 class CantileverRules(Model):
@@ -653,6 +663,8 @@ class StageDurations(Model):
     shoring: NonNegative = 1.0                    # DSH
     fixity: NonNegative = 1.0                     # DTF
     dismantle: NonNegative = 4.0                  # DTR
+    barrier: NonNegative = 14.0                   # SDL barrier dan beban lain, bila bebannya diisi
+    asphalt: NonNegative = 14.0                   # SDL aspal
     long_term: NonNegative = 10000.0              # CSH
     concrete_age: Positive = 3.0                  # umur elemen saat diaktifkan
 
@@ -672,6 +684,57 @@ class StageRules(Model):
     shoring_release: Literal["stressed", "dismantle"] = "stressed"    # sesudah stressing samping, atau bersama DTR
     #: Fiksasi sementara dilepas sesudah closure pertama atau kedua di sebelah pier selesai.
     fixity_release: Literal["first", "last"] = "last"
+
+
+class PrecamberRules(Model):
+    """Isian precamber (:mod:`bcat.precamber`). Lendutan dalam m, turun = negatif seperti DZ."""
+    #: Lendutan alat pengecoran sendiri saat memikul beton basah, menurut yang dicor: ``P02_DS_SG05``, ``S02_SGCL``, atau untuk
+    #: penurunan perancah ``P02_SGPT`` dan ``S01_SGCW02``. Yang belum ada di sini belum diisi, dan dihitung 0.
+    equipment: dict[str, float] = {}
+    excluded: list[str] = []                      # nama stage yang lendutannya tidak ikut precamber
+    largest: Positive = 0.1                       # batas peringatan precamber
+    closure_gap: Positive = 0.01                  # batas selisih elevasi kedua ujung closure selama beton basahnya bekerja
+    sheet_scale: Positive = 50.0                  # lembar A3 dan DXF: pembesaran precamber di profil box
+    sheet_values: bool = True                     # tulis nilainya di profil itu
+
+
+#: Bagian tulangan box: pelat atas di kantilever dan di dalam sel, pelat bawah, kedua web, sengkang web, dan torsi melintang kedua pelat.
+RebarZone = Literal["top_cant", "top_cell", "bot", "web_left", "web_right", "stirrup", "at_top", "at_bot"]
+
+
+class Bars(Model):
+    """Tulangan terpasang di satu bagian."""
+    diameter: Positive                            # mm
+    spacing: Positive                             # mm, as ke as
+    count: Annotated[int, Field(ge=1, le=12)] = 1              # batang per ikat; untuk sengkang: kaki per web
+
+
+class RebarRules(Model):
+    """Isian desain tulangan box (:mod:`bcat.rebar`). Ukuran dalam mm, mutu dalam MPa."""
+    fy: Annotated[float, Field(gt=0, le=420)] = 420.0          # tulangan pokok dan sengkang
+    cover: Positive = 50.0                        # selimut ke tepi sengkang
+    steel_depth: Positive = 100.0                 # serat tarik ke titik berat tulangan lentur
+    flexure_phi: Annotated[float, Field(ge=0.75, le=1)] = 0.90                   # terkontrol tarik
+    shear_phi: Annotated[float, Field(gt=0, le=1)] = 0.75                        # geser dan torsi
+    extreme_phi: Annotated[float, Field(ge=0.75, le=1)] = 1.0                    # semuanya, di keadaan batas Ekstrem
+    procedure: Literal["segmental", "general"] = "segmental"   # AASHTO 5.12.5.3.8 atau 5.7.3
+    strength: bool = True                         # kombinasi Kuat, juga KK1 dan KK2 di model kantilever
+    extreme: bool = True                          # kombinasi Ekstrem
+    targets: list[str] = ["STR"]                  # target gempa yang ikut
+    mode: Literal["find_diameter", "find_spacing", "given"] = "find_diameter"                 # given = keduanya dari isian
+    slab_diameter: Positive = 32.0                # memanjang pelat
+    slab_spacing: Positive = 100.0
+    web_diameter: Positive = 22.0                 # memanjang web
+    web_spacing: Annotated[float, Field(gt=0, le=450)] = 100.0
+    stirrup_diameter: Positive = 19.0
+    stirrup_spacing: Positive = 100.0
+    legs: Annotated[int, Field(ge=2, le=12)] = 2               # kaki sengkang per web
+    legs_max: Annotated[int, Field(ge=2, le=12)] = 6
+    torsion_diameter: Positive = 16.0             # melintang pelat akibat torsi
+    torsion_spacing: Positive = 100.0
+    same_arms: bool = True                        # lengan kiri dan kanan satu pier bertulangan sama
+    #: Tulangan yang diisi pengguna, menurut segmennya tanpa nomor jembatan (``P02_DS_SG05``) dan bagiannya. Sisanya usulan aplikasi.
+    bars: dict[str, dict[RebarZone, Bars]] = {}
 
 
 # --- beban -------------------------------------------------------------------------
@@ -755,6 +818,10 @@ class Barrier(Model):
         return self.area * self.gamma
 
 
+#: Pekerjaan sesudah traveller dibongkar. Beban lain dipasang bersama barrier.
+DeadWork = Literal["barrier", "asphalt"]
+
+
 class DeadLoads(Model):
     """Beban mati tambahan (MA)."""
     asphalt_thickness: NonNegative = 0.1          # termasuk pelapisan ulang
@@ -767,6 +834,11 @@ class DeadLoads(Model):
     def asphalt(self) -> float:
         """kN/m."""
         return self.asphalt_thickness * self.asphalt_width * self.asphalt_gamma
+
+    @property
+    def works(self) -> tuple[DeadWork, ...]:
+        """Pekerjaan yang memasang beban ini, menurut urutannya. Kosong: MA tidak ada."""
+        return tuple(name for name, on in (("barrier", self.edge or self.barriers), ("asphalt", self.asphalt)) if on)
 
 
 class TrafficLoads(Model):
@@ -999,6 +1071,51 @@ class MidasFiles(Model):
     name: str = ""                                # nama file model tanpa akhiran; kosong = belum pernah dianalisis
 
 
+#: Bab laporan yang bisa dimatikan, lalu lampirannya. Pendahuluan dan Kesimpulan selalu ada.
+ReportPart = Literal["criteria", "segments", "tendons", "stages", "loads", "stresses", "reactions", "rebar", "precamber",
+                     "x_segments", "x_tendons", "x_stages", "x_loads", "x_stresses", "x_rebar", "x_sheets", "x_reactions", "x_precamber"]
+#: Logo terbesar, huruf base64. Sekitar 1,5 MB gambar.
+LOGO_LIMIT = 2_000_000
+#: Gambar sampul terbesar, huruf base64. Sekitar 3 MB gambar.
+COVER_LIMIT = 4_000_000
+
+
+class Revision(Model):
+    """Satu baris riwayat revisi laporan."""
+    name: str = ""
+    date: str = ""
+    description: str = ""
+
+
+class ReportSettings(Model):
+    """Kop gambar dan laporan. Bukan bagian desain: mengubahnya tidak mengubah hitungan apa pun."""
+    client: str = ""
+    project_number: str = ""
+    job: str = ""
+    version: str = ""
+    engineer: str = ""
+    checked_by: str = ""
+    reviewer: str = ""
+    date: str = ""                                # kosong = tanggal pembuatannya
+    prefix: str = "BC"                            # awalan nomor gambar
+    logo: str = ""                                # data:image/png;base64,... atau jpeg
+    title: str = "Laporan Perhitungan"            # judul di sampul dan kaki halaman laporan
+    document_number: str = ""
+    revisions: list[Revision] = []                # kosong = hanya versi sekarang
+    cover: str = ""                               # gambar sampul seperti logo; kosong = gambar jembatannya sendiri
+    skipped: list[ReportPart] = []                # bab dan lampiran yang tidak ikut dicetak
+
+    @field_validator("logo", "cover")
+    @classmethod
+    def _picture(cls, value: str, info: ValidationInfo) -> str:
+        what, limit, size = ("logo", LOGO_LIMIT, "1,5") if info.field_name == "logo" else ("gambar sampul", COVER_LIMIT, "3")
+        if value and not re.fullmatch(r"data:image/(png|jpeg);base64,[A-Za-z0-9+/]+=*", value):
+            raise ValueError(f"{what} harus gambar PNG atau JPEG")
+        if len(value) > limit:
+            raise ValueError(f"{what} terlalu besar, paling besar sekitar {size} MB")
+        return value
+
+
 class Project(Model):
     info: Info = Info()
     section: Section = LegacySection()
@@ -1009,6 +1126,7 @@ class Project(Model):
     rules: SegmentRules = SegmentRules()
     prestress: CantileverPrestress = CantileverPrestress()
     checks: StressChecks = StressChecks()
+    iteration: IterationRules = IterationRules()
     tendon_rules: CantileverRules = CantileverRules()
     bottom_rules: BottomRules = BottomRules()
     materials: Materials = Materials()
@@ -1016,6 +1134,9 @@ class Project(Model):
     modelling: Modelling = Modelling()
     durations: StageDurations = StageDurations()
     stages: StageRules = StageRules()
+    precamber: PrecamberRules = PrecamberRules()
+    rebar: RebarRules = RebarRules()
+    report: ReportSettings = ReportSettings()
     loads: LoadSettings | None = None             # kosong = model tanpa beban layan
     midas: MidasFiles = MidasFiles()
 

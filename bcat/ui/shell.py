@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from nicegui import app, ui
@@ -34,7 +34,10 @@ PAGES = (
     Page("/kombinasi", "Kombinasi", "functions"),
     Page("/kirim", "Kirim ke MIDAS", "send"),
     Page("/hasil", "Hasil Analisis", "query_stats"),
+    Page("/tulangan", "Tulangan Box", "grid_on"),
+    Page("/precamber", "Precamber", "height"),
     Page("/pratinjau", "Pratinjau & Ekspor", "view_in_ar"),
+    Page("/gambar-laporan", "Gambar & Laporan", "print"),
 )
 
 
@@ -86,16 +89,34 @@ def _history() -> None:
                 f'flat round dense color=white aria-label="{tip}"').tooltip(tip).set_enabled(on)
 
 
-def _menu() -> None:
+def _menu(more: Sequence[tuple[str, Callable[[], object]]]) -> None:
     with ui.button(icon="more_vert").props('flat round color=white aria-label="Menu lain"'), ui.menu():
         for text, action in (("Buka proyek contoh…", files.new_example), ("Proyek kosong", files.new_empty),
                              ("Impor generator lama…", files.import_project),
                              ("Simpan sebagai…", lambda: files.save_project(True)),
-                             ("Tema terang / gelap", _toggle_theme)):
+                             *more, ("Tema terang / gelap", _toggle_theme)):
             ui.menu_item(text, on_click=action)
 
 
-def frame(pages: dict[str, Callable[[], None]]) -> None:
+def _reminder(footer: ui.footer) -> None:
+    """Model di Civil NX belum mengikuti isian. Di halaman Hasil Analisis kalimatnya ada di bawah judul."""
+    text = "" if c.view_state("navigasi", rute="/")["rute"] == "/hasil" else SESSION.results.reminder
+    footer.set_value(bool(text))
+    if not text:
+        return
+
+    def go() -> None:
+        c.view_state("hasil", tab="analisis")["tab"] = "analisis"
+        ui.navigate.to("/hasil")
+
+    with ui.row().classes("w-full items-center gap-3 no-wrap").props("role=status"):
+        ui.icon("error", size="sm", color="warning").props('aria-label="Peringatan"')
+        ui.label(text).classes("text-sm min-w-0").mark("pengingat")
+        c.button("Ke Hasil Analisis", "query_stats", go).classes("shrink-0").mark("ke-hasil")
+
+
+def frame(pages: dict[str, Callable[[], None]], menu: Sequence[tuple[str, Callable[[], object]]] = ()) -> None:
+    """``menu``: isi tambahan di Menu lain."""
     theme.install()
     app.storage.client["tema"] = ui.dark_mode(dark())
     ui.query("body").classes("latar")
@@ -118,7 +139,9 @@ def frame(pages: dict[str, Callable[[], None]]) -> None:
             "flat no-caps color=white").classes(f"rounded-lg {KEEP}").tooltip("Ctrl+O")
         ui.button("Simpan", icon="save", on_click=lambda: files.save_project()).props(
             "outline no-caps color=white").classes(f"rounded-lg {KEEP}").tooltip("Ctrl+S").mark("simpan")
-        _menu()
+        _menu(menu)
+    with ui.footer(value=False).classes("pengingat px-4 py-2") as footer:
+        draw_reminder = c.live(lambda: _reminder(footer), "w-full gap-0")
     ui.on("bcat-simpan", lambda: files.save_project())
     ui.on("bcat-buka", files.open_project)
     ui.on("bcat-gambar", files.save_picture)
@@ -127,6 +150,7 @@ def frame(pages: dict[str, Callable[[], None]]) -> None:
         def content() -> None:
             c.view_state("navigasi")["rute"] = route
             draw_navigation()
+            draw_reminder()
             box = ui.column().classes("halaman w-full max-w-[1500px] mx-auto px-6 py-6 gap-5")
             drawn: list = [None]
 

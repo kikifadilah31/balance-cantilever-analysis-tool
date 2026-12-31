@@ -15,6 +15,7 @@ import shapely
 
 from bcat.fem import stage_marks as sm
 from bcat.fem.stage_marks import StageMark
+from bcat.loads.permanent import WORK_GROUP
 from bcat.project.model import (DECK_END, BottomRules, CantileverRules, CantileverTendon, HorizontalElement, MainPier, Project,
                                 TransitionPier, segment_index, segment_name)
 from bcat.segmentation.alignment import covered, element_problem, trace, vertical_line
@@ -128,14 +129,16 @@ def _sgcw_labels(blocks: Iterable[Block], scale: float) -> list[tuple[float, str
 
 def elevation(project: Project, sections: DeckSections, *, pier: int | None = None,
               ratios: Mapping[int, float] | None = None, marker: float | None = None,
-              parts: bool = False, slabs: bool = False, span: int | None = None, tall: bool = False) -> str:
+              parts: bool = False, slabs: bool = False, span: int | None = None, tall: bool = False,
+              between: int | None = None) -> str:
     """Tampak samping terhadap muka atas dek. ``pier`` membatasi gambar ke dua lengan satu
     pier; ``ratios`` (nomor segmen ke berat/kapasitas) mengganti warna jenis ruas; ``parts``
     menambah ukuran SGCW, closure, dan setiap lengan; ``slabs`` menggambar pelat atas dan bawah
     penuh beserta tebalnya; ``span`` membatasi gambar ke sekitar SGCW bentang itu; ``tall``
-    menggambar pier setinggi isiannya beserta ukurannya, bukan hanya bagian atasnya."""
+    menggambar pier setinggi isiannya beserta ukurannya, bukan hanya bagian atasnya; ``between``
+    membatasi gambar ke satu bentang tengah, dari pier ke pier."""
     layout = sections.layout
-    view = _view(project, layout, pier, span)
+    view = _view(project, layout, pier, span) if between is None else _between_piers(project, layout, between)
     if view is None:
         return ""
     blocks, s0, s1 = view.blocks, view.lo, view.hi
@@ -247,6 +250,13 @@ def elevation(project: Project, sections: DeckSections, *, pier: int | None = No
         y += 24
     if span is not None:
         pass
+    elif between is not None:
+        start, end = (p.station for p in project.piers[between:between + 2])
+        joints = [start, *(s for b in blocks if b.span == between for s in (b.start, b.end)), end]
+        for a, b in zip(joints, joints[1:]):
+            out.append(_span_dimension(x(a), x(b), y, f"{num(b - a)} m", 11))
+        y += 24
+        out.append(_span_dimension(x(start), x(end), y, f"{num(end - start)} m"))
     elif pier is None:
         for a, b in zip(project.piers, project.piers[1:]):
             out.append(_span_dimension(x(a.station), x(b.station), y, f"{num(b.station - a.station)} m"))
@@ -528,6 +538,16 @@ def _view(project: Project, layout: Layout, pier: int | None, span: int | None) 
         return _View(blocks, lo, hi, reach=_with_piers(lo, hi, (pier_side(project, i) for i in range(len(project.piers)))))
     return _View(blocks, lo, hi, project.piers[pier].station,
                  "Angka di titik perubahan tebal: jarak dari as pier, lalu stasiun, dalam m")
+
+
+def _between_piers(project: Project, layout: Layout, span: int) -> _View | None:
+    """Satu bentang tengah: kedua lengan dan closure-nya, sampai sisi luar kedua inti pier table."""
+    ends = [b for b in layout.blocks if b.kind == "core" and b.pier in (span, span + 1)]
+    if len(ends) < 2:
+        return None
+    lo, hi = min(b.start for b in ends), max(b.end for b in ends)
+    blocks = sorted((b for b in layout.blocks if b.start > lo - TOL and b.end < hi + TOL), key=lambda b: b.start)
+    return _View(blocks, lo, hi, reach=_with_piers(lo, hi, [pier_side(project, i) for i in (span, span + 1)]))
 
 
 def _around_sgcw(project: Project, layout: Layout, span: int) -> _View | None:
@@ -2106,7 +2126,7 @@ _HATCH = ('<defs><pattern id="basah" width="6" height="6" patternUnits="userSpac
 CHANGE_NAME = {"on": "Activate", "off": "Deactivate", "keep": "Tetap aktif"}
 CHANGE_COLOR = {"on": "var(--baik)", "off": "var(--bahaya)", "keep": "var(--redup)"}
 #: Tulisan di atas panah beban.
-LOAD_CODE = {sm.TRAVELLER: "TR", sm.WET: "WC", sm.POINT: "PL"}
+LOAD_CODE = {sm.TRAVELLER: "TR", sm.WET: "WC", sm.POINT: "PL", sm.LINE: "SDL"}
 #: Ukuran tulisan nama group, dan tinggi satu barisnya.
 CARD_TEXT, CARD_LINE = 15.0, 20.0
 
@@ -2129,6 +2149,17 @@ def _force(x0: float, y0: float, x1: float, y1: float, color: str, width: float 
     a, b = x1 - 7 * dx, y1 - 7 * dy
     head = f"M{x1:.1f},{y1:.1f}L{a + 4 * dy:.1f},{b - 4 * dx:.1f}L{a - 4 * dy:.1f},{b + 4 * dx:.1f}Z"
     return _glyph(f"M{x0:.1f},{y0:.1f}L{a:.1f},{b:.1f}", color, width, off) + _glyph(head, color, 1, fill=color)
+
+
+def _line_load(x0: float, x1: float, high: float, low: float, color: str, count: int = 0, width: float = 1.4) -> str:
+    """Beban merata: garis di atas dengan panah ke bawah, berjarak sama. ``count`` kosong = menurut panjangnya."""
+    places = np.linspace(x0, x1, count or max(2, round((x1 - x0) / 26) + 1))
+    return _glyph(f"M{x0:.1f},{high:.1f}H{x1:.1f}", color, width) + "".join(_force(v, high, v, low, color, width) for v in places)
+
+
+def line_level(group: str) -> tuple[float, float]:
+    """Sisi atas dan bawah beban merata di atas dek, px: aspal digambar di atas barrier supaya keduanya terbaca."""
+    return (62.0, 42.0) if group.endswith(WORK_GROUP["asphalt"]) else (32.0, 12.0)
 
 
 def _restraint(x: float, y: float, color: str, spring: bool = False) -> str:
@@ -2173,6 +2204,7 @@ def stage_symbols(kinds: Collection[str]) -> list[tuple[str, str]]:
              (sm.TEMP_FIX, "Fiksasi sementara", _clamp(16, 12, ink)),
              (sm.STABILIZER, "Penahan ujung dek", _pinned(22, 12, -1, ink)),
              (sm.TRAVELLER, "Beban ke bawah: TR traveller, WC beton basah, PL beban terpusat", _force(16, 2, 16, 21, ink)),
+             (sm.LINE, "Beban merata: SDL barrier dan aspal", _line_load(4, 28, 4, 21, ink, 3)),
              (sm.PRESTRESS, "Prategang", _force(4, 12, 28, 12, ink)))
     return [(name, f'<svg viewBox="0 0 32 24" width="32" height="24" xmlns="http://www.w3.org/2000/svg">{picture}</svg>')
             for kind, name, picture in drawn if kind in kinds]
@@ -2388,6 +2420,9 @@ def _load_symbol(m: StageMark, f: _Frame, project: Project, ends: Mapping[str, s
         found = [(f.x(s), f.top - level * f.vertical, inward) for s, level, inward in sorted(ends.get(m.group, ()))]
         out = "".join(_force(a - 24 * inward, b, a - 2 * inward, b, color, off=off) for a, b, inward in found)
         return out, [(a - 24 * inward, b) for a, b, inward in (found[0], found[-1])] if found else []
+    if m.kind == sm.LINE:
+        (up, down), a, b = line_level(m.group), f.x(m.at[0]), f.x(m.at[-1])
+        return _line_load(a, b, f.top - up, f.top - down, color), [((a + b) / 2, f.top - up)]
     outward = 1 if m.pier is None or m.at[0] >= project.piers[m.pier].station else -1
     low, high = f.top - (3 if m.kind == sm.POINT else 26), f.top - (42 if m.kind == sm.POINT else 66)
     out, targets = "", []
@@ -2451,9 +2486,9 @@ def _traveller(root: float, tip: float, top: float, low: float, name: str) -> st
 # --- garis waktu ------------------------------------------------------------------------
 
 TIMELINE_NAME = {"pier": "Pier dan pier table", "cycle": "Siklus segmen", "closure": "Closure",
-                 "temporary": "Penahan sementara", "dismantle": "Bongkar traveller"}
+                 "temporary": "Penahan sementara", "dismantle": "Bongkar traveller", "dead": "Barrier dan aspal"}
 TIMELINE_FILL = {"pier": "var(--beton-gelap)", "cycle": "var(--seri-1)", "closure": "var(--seri-2)",
-                 "temporary": "var(--perancah)", "dismantle": "var(--seri-3)"}
+                 "temporary": "var(--perancah)", "dismantle": "var(--seri-3)", "dead": "var(--beton-tepi)"}
 
 
 def _bars(project: Project, events: Sequence[Event]) -> list[tuple[str, str, float, float, str, str]]:
@@ -2463,14 +2498,15 @@ def _bars(project: Project, events: Sequence[Event]) -> list[tuple[str, str, flo
         cycle = e.pier is not None and bool(e.segment)
         part = {"pier": "Pier", "pier_table": "Pier table", "stress": "Pier table", "traveller_closure": "Traveller di closure",
                 "fixity_off": "Fiksasi dilepas", "sgcw": "Perancah", "shoring_off": "Perancah",
-                "dismantle": "Bongkar traveller"}.get(e.kind, "Closure")
+                "dismantle": "Bongkar traveller", "barrier": "Barrier", "asphalt": "Aspal"}.get(e.kind, "Closure")
         found.setdefault((e.pier, e.span, segment_name(e.segment) if cycle else part), []).append(e)
     ends = {("pier", e.pier): e.day + e.duration for e in events if e.kind == "fixity_off"}
     out = []
     for (pier, span, part), items in found.items():
         start, end = min(e.day for e in items), max(e.day + e.duration for e in items)
         row = project.piers[pier].id if pier is not None else f"S{span + 1:02d}" if span is not None else "Akhir"
-        kind = "temporary" if part in ("Perancah", "Fiksasi dilepas") else "dismantle" if span is None and pier is None \
+        kind = "temporary" if part in ("Perancah", "Fiksasi dilepas") else "dead" if part in ("Barrier", "Aspal") \
+            else "dismantle" if span is None and pier is None \
             else "closure" if part in ("Closure", "Traveller di closure") else "pier" if part.startswith("Pier") else "cycle"
         if part == "Fiksasi dilepas":
             start = min(e.day for e in events if e.kind == "pier_table" and e.pier == pier)
@@ -2480,7 +2516,7 @@ def _bars(project: Project, events: Sequence[Event]) -> list[tuple[str, str, flo
 
 
 def timeline(project: Project, schedule: Schedule) -> str:
-    """Jadwal per pier dan per closure sampai traveller dibongkar; rangkak-susut tidak digambar."""
+    """Jadwal per pier dan per closure sampai barrier dan aspal terpasang; rangkak-susut tidak digambar."""
     total = schedule.construction_end
     if total <= 0:
         return ""

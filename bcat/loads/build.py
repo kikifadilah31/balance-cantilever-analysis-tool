@@ -1,5 +1,5 @@
 """Menambahkan beban dan kombinasinya ke model netral: beban layan di model lengkap, beban konstruksi di model kantilever
-terpanjang. Semuanya load case statik di luar construction stage."""
+terpanjang. Semuanya load case statik di luar construction stage; MA sudah dipasang :mod:`bcat.fem.construction` bila stage-nya ada."""
 
 from __future__ import annotations
 
@@ -20,9 +20,10 @@ def add_loads(model: BridgeModel, project: Project, sections: DeckSections) -> N
     if (loads := project.loads) is None:
         return
     layout = sections.layout
-    case, lines = dead_loads(loads.dead, sections.builder.deck_width, deck_elements(project, layout))
-    model.load_cases.append(case)
-    model.line_loads += lines
+    if loads.dead.works and not model.stages:
+        case, lines = dead_loads(loads.dead, sections.builder.deck_width, deck_elements(project, layout))
+        model.load_cases.append(case)
+        model.line_loads += lines
     traffic = compute(project, layout)
     cases, lines, points = traffic_loads(project, traffic)
     model.load_cases += cases
@@ -38,7 +39,7 @@ def add_loads(model: BridgeModel, project: Project, sections: DeckSections) -> N
     thermal.add_settlements(model, project)
     if loads.seismic:
         model.spectrum = seismic.seismic_loads(project, seismic.compute(project, layout))
-    if model.stages:                              # MS, PR, dan SH adalah hasil construction stage
+    if model.stages:                              # MS, MA, PR, dan SH adalah hasil construction stage
         model.combinations = combine.compute(project, traffic).combinations()
 
 

@@ -125,11 +125,6 @@ def _drop(pier: int) -> None:
 
 # --- SGCW --------------------------------------------------------------------------------
 
-def _counterweights(pier: int) -> list[int]:
-    """Bentang samping di sebelah pier; SGCW-nya diisi bersama kantilever pier itu."""
-    return [i for i in (pier - 1, pier) if i in (0, len(SESSION.project.spans) - 1)]
-
-
 def _sgcw_length(span: int) -> float:
     found = SESSION.results.layout.spans
     return (found[span].sgcw or 0.0) if span < len(found) else 0.0
@@ -225,6 +220,50 @@ def _sgcw_table(span: int) -> None:
 
     update()
     SESSION.listen(ui.element("div").classes("hidden"), update)
+
+
+# --- bentang tengah -----------------------------------------------------------------------
+
+def _middle_card(span: int) -> None:
+    """Bentang di antara dua kantilever, hanya untuk dilihat."""
+    name = f"S{span + 1:02d}"
+
+    def body() -> None:
+        r = SESSION.results
+        one, two = (p.id for p in SESSION.project.piers[span:span + 2])
+        c.issue_list([i for i in r.layout.issues if i.where == name])
+        picture, parts = drawings.elevation(SESSION.project, r.sections, between=span), r.span_parts(span)
+        if not picture or not parts:
+            ui.label("Bentang ini belum bisa digambar. Lengkapi Tata Letak dan segmen kedua piernya.").classes("teks-sub")
+            return
+        c.drawing(picture, f"Segmentasi {name}")
+        rows = [(p.name, *(c.show(v, d) for v, d in ((p.end - p.start, 3), (p.start, 3), (p.end, 3), (p.volume, 3), (p.wet_weight, 1))))
+                for p in parts]
+        total = ("Jumlah", c.show(parts[-1].end - parts[0].start, 3), "", "", c.show(sum(p.volume for p in parts), 3),
+                 c.show(sum(p.wet_weight for p in parts), 1))
+        c.plain_table(["Bagian", "Panjang|m", "Stasiun awal|m", "Stasiun akhir|m", "Volume|m³", "W basah|kN"], [*rows, total],
+                      chosen=len(rows))
+        ui.label(f"Pier table dihitung dari as pier. Panjang segmennya diisi di pier {one} dan {two}, dan panjang closure di Tata "
+                 "Letak.").classes("teks-bantu")
+
+    with c.card(f"Bentang tengah {name}", "view_week", "Kedua ujungnya kantilever, jadi tidak ada SGCW."):
+        c.live(body)
+
+
+def _part(title: str, caption: str) -> ui.column:
+    """Judul bagian halaman, di atas beberapa kartu."""
+    with ui.column().classes("w-full gap-0 mt-2") as box:
+        ui.label(title).classes("text-lg font-semibold")
+        ui.label(caption).classes("teks-bantu")
+    return box
+
+
+def _spans() -> None:
+    """Semua bentang, apa pun pier yang dipilih."""
+    _part("Semua bentang", "Tidak mengikuti pier yang dipilih di atas.").mark("semua-bentang")
+    last = len(SESSION.project.spans) - 1
+    for span in range(last + 1):
+        (_sgcw_card if span in (0, last) else _middle_card)(span)
 
 
 # --- hasil dan usulan --------------------------------------------------------------------
@@ -441,8 +480,8 @@ def build() -> None:
             else:
                 ui.label("Belum ada segmen. Pakai salah satu usulan di bawah, atau tambah satu per satu.").classes(
                     "teks-sub")
-        for span in _counterweights(pier):
-            _sgcw_card(span)
+        _spans()
+        _part(f"Kantilever {data.id}", "Berat, momen, dan usulan pembagian segmen untuk pier yang dipilih.")
         with c.card("Berat per segmen", "bar_chart", "Berat basah yang dipikul traveller."):
             c.live(lambda: _chart(pier, "Berat per segmen", lambda rows, dark: charts.weight_chart(
                 rows, SESSION.project.traveller.capacity_kn, dark), "h-64"))

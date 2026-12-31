@@ -1,21 +1,26 @@
-"""Satu analisis di Civil NX: tulis model baru, simpan dengan nama, jalankan, lalu baca gayanya."""
+"""Satu analisis di Civil NX: tulis model baru, simpan dengan nama, jalankan, lalu baca gayanya. Atau baca lagi gaya dari model
+yang sudah dianalisis."""
 
 from __future__ import annotations
 
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 
-from bcat.analysis.forces import ModelForces, deck_elements, deck_stations, fingerprint, static_cases
-from bcat.fem.midas import sender
+import numpy as np
+
+from bcat.analysis.forces import (ModelForces, combination_mark, deck_elements, deck_stations, fingerprint, spectrum_cases,
+                                  static_cases)
+from bcat.fem.midas import reopen, sender
 from bcat.fem.midas.api_tables import api_tables
 from bcat.fem.midas.client import CONNECT, Midas, MidasError, NoAnswer
 from bcat.fem.midas.mct_writer import SectionFormat
-from bcat.fem.midas.results import read_forces, stage_parts
+from bcat.fem.midas.results import read_forces, read_spectra, stage_parts
 from bcat.fem.model import BridgeModel
 
 #: Lama tunggu analisis dan penyimpanan, detik.
@@ -75,14 +80,78 @@ def analyse(api: Midas, model: BridgeModel, kind: SectionFormat, path: Path, mar
         warnings = _solve(api, model, path, step("run", "Menganalisis"))
     finally:
         written()
-    reading = step("read", "Membaca")
-    static, staged = read_forces(api, model, lambda k, n: reading("gaya", k, n))
+    found = _collect(api, model, kind, step("read", "Membaca"), warnings)
+    return replace(found, seconds=round(time.monotonic() - begin, 1))
+
+
+def _collect(api: Midas, model: BridgeModel, kind: SectionFormat, report: Callable[[str, int, int], None],
+             warnings: tuple[str, ...] = ()) -> ModelForces:
+    """Semua gaya dari model yang terbuka."""
+    static, staged = read_forces(api, model, lambda k, n: report("gaya", k, n))
+    cases = static_cases(model)
+    try:
+        static = np.concatenate((static, read_spectra(api, model)))
+        cases += spectrum_cases(model)
+    except NoAnswer:
+        raise
+    except MidasError as exc:                     # gempa hanya untuk digambar; gaya lain tetap dipakai
+        warnings = (*warnings, f"Gaya gempa tidak terbaca, jadi kombinasi gempa belum bisa digambar. {exc}")
     deck = deck_elements(model)
     return ModelForces(design=fingerprint(model, kind), when=datetime.now().replace(microsecond=0), program=api.version(),
-                       seconds=round(time.monotonic() - begin, 1), elements=tuple(e.id for e in deck),
-                       stations=deck_stations(model, deck), cases=tuple(static_cases(model)), static=static,
-                       parts=tuple(stage_parts(model)), stages=tuple(s.name for s in model.stages), staged=staged,
-                       warnings=warnings)
+                       seconds=0.0, elements=tuple(e.id for e in deck), stations=deck_stations(model, deck), cases=tuple(cases),
+                       static=static, parts=tuple(stage_parts(model)), stages=tuple(s.name for s in model.stages), staged=staged,
+                       warnings=warnings, combinations=combination_mark(model))
+
+
+# --- membaca lagi --------------------------------------------------------------------------------
+
+def analysed(path: Path) -> datetime | None:
+    """Kapan model di ``path`` dianalisis; kosong bila file analisisnya tidak ada lagi."""
+    times = []
+    for kind in ("Construction Stage", "Static Load"):
+        try:
+            times.append(path.with_name(f"{path.stem}_{kind}.nfxp").stat().st_mtime)
+        except OSError:
+            continue
+    return datetime.fromtimestamp(max(times)).replace(microsecond=0) if times else None
+
+
+def open_model(api: Midas, path: Path) -> None:
+    """Buka satu model beserta hasilnya. Model yang tadi terbuka ditutup tanpa disimpan."""
+    api.request("POST", "/doc/OPEN", str(path))
+    if not sender.model_contents(api):
+        raise MidasError(f"Civil NX tidak membuka {path}. Periksa apakah ada dialog yang menunggu jawaban di sana.")
+
+
+def alike(contents: dict[str, int], model: BridgeModel) -> bool:
+    """Model yang terbuka mungkin model ini; isinya masih perlu dicocokkan."""
+    return bool(contents) and (contents.get("node"), contents.get("elemen"), contents.get("stage", 0)) == (
+        len(model.nodes), len(model.elements), len(model.stages))
+
+
+def reread(api: Midas, model: BridgeModel, kind: SectionFormat, copy: Path, report: Report,
+           path: Path | None = None) -> tuple[ModelForces, bool]:
+    """Gaya dari model yang terbuka tanpa menghitung ulang, dan apakah kombinasinya juga sama.
+
+    Isi yang berbeda ditolak, karena tegangannya dihitung dari penampang dan tendon di desain. Kombinasi boleh berbeda: gaya
+    setiap beban tidak berubah, dan faktornya dari desain. ``copy``: file sementara di komputer yang sama. ``path``: file model
+    itu, bila diketahui; log analisisnya ikut diperiksa."""
+    def step(verb: str, start: float, width: float) -> Callable[[str, int, int], None]:
+        return lambda title, k, n: report(f"{verb} {title.lower()}", start + width * k / max(1, n))
+
+    counted = step("Menghitung", 0.0, 0.1)
+    tables = api_tables(model, kind, lambda k, n: counted("penampang", k, n))
+    combinations = [t for t in tables if t.code.startswith("LCOM")]
+    if found := reopen.differences(api, model, [t for t in tables if t not in combinations], copy, step("Mencocokkan", 0.1, 0.4)):
+        raise MidasError(f"Isinya berbeda dari desain sekarang, jadi hasilnya tidak dibaca. {'; '.join(found[:3])}.")
+    if not _has_results(api, model):
+        raise MidasError("Model itu sama dengan desain, tetapi belum punya hasil analisis.")
+    log = _log(path, 0.0) if path else []
+    if why := _unusable(log):
+        raise MidasError(f"Hasilnya tidak dipakai: {why}. Periksa tumpuan dan urutan stage.")
+    same = not sender.read_back(api, combinations)
+    found = _collect(api, model, kind, step("Membaca", 0.5, 0.5), _noted(log))
+    return found if same else replace(found, combinations=""), same
 
 
 def _save_as(api: Midas, path: Path) -> None:
@@ -129,6 +198,11 @@ def _solve(api: Midas, model: BridgeModel, path: Path, report: Callable[[str, in
     if why := _unusable(log):
         raise MidasError(f"Analisis {path.stem} selesai, tetapi hasilnya tidak dipakai: {why}. Periksa tumpuan dan urutan stage. "
                          "Modelnya tersimpan dan masih terbuka.")
+    return _noted(log)
+
+
+def _noted(log: list[str]) -> tuple[str, ...]:
+    """Peringatan lain di log analisisnya."""
     return tuple(dict.fromkeys(m[2].strip() for line in log if (m := _WARNING.match(line))))
 
 

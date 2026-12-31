@@ -48,17 +48,23 @@ def view_state(name: str, **defaults: Any) -> dict[str, Any]:
     return state
 
 
-def live(build: Callable[[], None], classes: str = "w-full gap-3") -> Callable[[], None]:
+def live(build: Callable[[], None], classes: str = "w-full gap-3", key: Callable[[], Any] | None = None) -> Callable[[], None]:
     """Wadah yang isinya digambar ulang setiap proyek berubah. Hanya untuk hasil, bukan
-    isian. Mengembalikan fungsi untuk menggambar ulang."""
-    box = ui.column().classes(classes)
+    isian. Mengembalikan fungsi untuk menggambar ulang. ``key``: digambar ulang hanya bila nilainya
+    berubah, jadi isinya boleh isian."""
+    box, drawn = ui.column().classes(classes), [None]
 
     def draw() -> None:
+        drawn[0] = key() if key else None
         box.clear()
         with box:
             build()
 
-    SESSION.listen(box, draw)                     # sebelum isinya; lihat Session.listen
+    def follow() -> None:
+        if key is None or key() != drawn[0]:
+            draw()
+
+    SESSION.listen(box, follow)                     # sebelum isinya; lihat Session.listen
     draw()
     return draw
 
@@ -223,8 +229,8 @@ def choice(label: str, path: str | None, options: dict[Any, str], *, hint: str =
     return field
 
 
-def check(path: str | None, hint: str, *, read: Read | None = None, write: Write | None = None) -> ui.checkbox:
-    return _on_off(ui.checkbox(), path, hint, read, write)
+def check(path: str | None, hint: str, *, text: str = "", read: Read | None = None, write: Write | None = None) -> ui.checkbox:
+    return _on_off(ui.checkbox(text), path, hint, read, write)
 
 
 def switch(text: str, path: str | None = None, *, hint: str = "", read: Read | None = None, write: Write | None = None) -> ui.switch:
@@ -443,7 +449,7 @@ def issue_list(issues: Iterable[Issue], fine: str = "", limit: int = 12) -> None
 
 def _symbols(text: str) -> str:
     """HTML dengan ``M_kap`` bersubskrip. Nama group seperti ``B1_P02_SG01`` tidak ikut."""
-    text = re.sub(r"(?<![\w])([MIfdec])_([a-z]+)\b", r"\1<sub>\2</sub>", html.escape(text))
+    text = re.sub(r"(?<![\w])([MIVNTAPKShbtpfdecε])_([a-zε]+)\b", r"\1<sub>\2</sub>", html.escape(text))
     return re.sub(r"\b([xyA])0\b", r"\1<sub>0</sub>", text)
 
 
@@ -481,10 +487,12 @@ def table_head(text: str, left: bool = False) -> str:
 
 
 def plain_table(heads: list[str], rows: Iterable[Iterable[str]], left: int = 1, chosen: int = -1,
-                wrong: Callable[[int, int], bool] = lambda row, column: False, align_last: bool = False, tall: bool = False) -> None:
+                wrong: Callable[[int, int], bool] = lambda row, column: False, align_last: bool = False, tall: bool = False,
+                strong: Callable[[int, int], bool] = lambda row, column: False) -> ui.html:
     """Tabel baca-saja sebagai satu elemen, supaya ringan saat digambar ulang.
-    ``align_last``: kolom terakhir berisi kalimat, jadi rata kiri dan boleh turun baris. ``chosen``: baris yang disorot.
-    ``tall``: tabel panjang, digulir di tempatnya."""
+    ``align_last``: kolom terakhir berisi kalimat, jadi rata kiri dan boleh turun baris. ``chosen``: baris yang disorot. ``strong``: angka
+    yang ditebalkan.
+    ``tall``: tabel panjang, digulir di tempatnya. Baris kedua di dalam satu sel tampil kecil di bawahnya."""
     words = len(heads) - 1 if align_last else -1
     out = [f"<div class='tabel-wadah{' tabel-tinggi' if tall else ''}'><table class='tabel'><thead><tr>"]
     out += [table_head(h, i < left or i == words) for i, h in enumerate(heads)]
@@ -492,11 +500,12 @@ def plain_table(heads: list[str], rows: Iterable[Iterable[str]], left: int = 1, 
     for r, row in enumerate(rows):
         out.append("<tr class='terpilih'>" if r == chosen else "<tr>")
         for c, value in enumerate(row):
-            kind = " ".join(w for w, on in (("kiri", c < left or c == words), ("kalimat", c == words), ("salah", wrong(r, c))) if on)
-            out.append(f"<td class='{kind}'>{_symbols(str(value))}</td>")
+            kind = " ".join(w for w, on in (("kiri", c < left or c == words), ("kalimat", c == words), ("salah", wrong(r, c)), ("utama", strong(r, c))) if on)
+            text, _, more = str(value).partition("\n")
+            out.append(f"<td class='{kind}'>{_symbols(text)}{f'<small>{html.escape(more)}</small>' if more else ''}</td>")
         out.append("</tr>")
     out.append("</tbody></table></div>")
-    ui.html("".join(out), sanitize=False).classes("w-full simbol")
+    return ui.html("".join(out), sanitize=False).classes("w-full simbol")
 
 
 @contextmanager

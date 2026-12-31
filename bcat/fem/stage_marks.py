@@ -13,11 +13,12 @@ from typing import Literal
 from bcat.fem.construction import TRAVELLER, WET
 from bcat.fem.model import BridgeModel
 from bcat.fem.substructure import (BEARING, RESTRAIN, RIGID_PIER, RIGID_PT, RIGID_SS, SHORING, STABILIZER, TEMP_FIX)
+from bcat.loads.permanent import WORK_GROUP
 from bcat.project.model import Project
 from bcat.segmentation.issues import num
 
-SELF, POINT, PRESTRESS = "SELF", "POINT", "PRESTRESS"
-LOADS = (SELF, TRAVELLER, WET, POINT, PRESTRESS)
+SELF, POINT, LINE, PRESTRESS = "SELF", "POINT", "LINE", "PRESTRESS"
+LOADS = (SELF, TRAVELLER, WET, POINT, LINE, PRESTRESS)
 BOUNDARIES = (RESTRAIN, RIGID_PIER, RIGID_PT, RIGID_SS, BEARING, TEMP_FIX, STABILIZER, SHORING)
 
 
@@ -79,6 +80,17 @@ def _groups(project: Project, model: BridgeModel) -> dict[tuple[str, str], Stage
         force, moment = (sum(getattr(m, k) for m in members) for k in ("force", "moment"))
         add(kind, group, at, f"{names.get(kind, 'Beban terpusat')} {num(force, 0)} kN"
             + (f", momen {num(abs(moment), 0)} kNm" if moment else ""))
+    lines: dict[str, list] = {}
+    for load in model.line_loads:
+        if load.group:
+            lines.setdefault(load.group, []).append(load)
+    for group, members in lines.items():
+        ends = [(element[m.element], m) for m in members]
+        spans = [(station[e.start], station[e.end], abs(m.value)) for e, m in ends]
+        total = sum((b - a) * value for a, b, value in spans)
+        length = max(b for _, b, _ in spans) - min(a for a, _, _ in spans)
+        what = "Aspal" if group.endswith(WORK_GROUP["asphalt"]) else "Barrier dan beban lain"
+        add(LINE, group, [s for a, b, _ in spans for s in (a, b)], f"{what} {num(total / length)} kN/m, jumlah {num(total, 0)} kN")
     tendon = {t.name: t for t in model.tendons}
     pulled: dict[str, list] = {}
     for j in model.jacking:

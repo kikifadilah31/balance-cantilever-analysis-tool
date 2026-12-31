@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import io
-import logging
 import zipfile
 from collections.abc import Callable
 from typing import NamedTuple
 
 import numpy as np
-from nicegui import run, ui
+from nicegui import ui
 
 from bcat.drawing import sheets
 from bcat.drawing.workbook import workbook
@@ -22,8 +21,6 @@ from bcat.ui.bridge_scene import VIEWS, BridgeScene
 from bcat.ui.pages.stages import stage_browser
 from bcat.ui.results import Results
 from bcat.ui.state import SESSION
-
-log = logging.getLogger(__name__)
 
 
 class Export(NamedTuple):
@@ -140,23 +137,6 @@ def _section(view: dict) -> None:
 
 # --- ekspor ---------------------------------------------------------------------------------------
 
-async def _export(button: ui.button, suffix: str, kind: str, make: Callable[[Results], bytes]) -> None:
-    """Dibuat di luar rangkaian tampilan supaya halaman tidak macet."""
-    client, results = ui.context.client, SESSION.results
-    button.props("loading")
-    try:
-        data = await run.io_bound(make, results)
-    except Exception as exc:
-        log.exception("ekspor gagal")
-        with client:
-            ui.notify(f"Berkas gagal dibuat: {exc}", type="negative", position="bottom-right", multi_line=True)
-        return
-    finally:
-        button.props(remove="loading")
-    if data is not None:                          # None: aplikasi sedang ditutup
-        await files.save_bytes(data, suffix, kind)
-
-
 def _exports() -> None:
     if SESSION.results.geometry is None:
         ui.label("Berkas dibuat dari model, jadi perbaiki dulu kesalahan ini:").classes("teks-sub")
@@ -164,7 +144,7 @@ def _exports() -> None:
         return
 
     def save_button(label: str, mark: str, *what, main: bool = False) -> None:
-        button = c.button(label, "download", lambda: _export(button, *what), main=main).props("dense").mark(mark)
+        button = c.button(label, "download", lambda: files.export(button, *what), main=main).props("dense").mark(mark)
 
     for i, e in enumerate(EXPORTS):
         with ui.row().classes("w-full items-center gap-3 no-wrap py-1").style(

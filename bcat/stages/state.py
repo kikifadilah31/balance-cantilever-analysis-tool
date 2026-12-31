@@ -14,7 +14,7 @@ WORK = {"pier": "Pier", "pier_table": "Pier table dicor", "stress": "Stressing p
         "wet": "Beton basah", "cast": "Segmen aktif", "traveller_closure": "Traveller di closure",
         "closure_wet": "Beton basah closure", "closure_cast": "Closure aktif",
         "closure_stress": "Stressing bentang", "shoring_off": "Perancah dibongkar", "fixity_off": "Fiksasi dilepas",
-        "dismantle": "Traveller dibongkar", "long_term": "Rangkak dan susut"}
+        "dismantle": "Traveller dibongkar", "barrier": "Barrier dipasang", "asphalt": "Aspal dihampar", "long_term": "Rangkak dan susut"}
 
 
 def describe(project: Project, events: Iterable[Event]) -> str:

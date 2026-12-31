@@ -15,6 +15,7 @@ from typing import Any, NamedTuple, get_args
 from bcat.fem.construction import TRAVELLER, WET
 from bcat.fem.model import Combination, CombinationTerm
 from bcat.loads.construction import DIFF_WET, OWN, Construction, Effect
+from bcat.loads.permanent import SUPERIMPOSED as MA
 from bcat.loads.sni_input import sni_project
 from bcat.loads.thermal import settled
 from bcat.loads.traffic import Traffic
@@ -49,19 +50,20 @@ def has_tendons(project: Project) -> bool:
 
 
 def _load_cases(project: Project, traffic: Traffic) -> dict[str, LoadCaseConfig]:
-    """Beban yang ada di model. Berat sendiri, prategang, susut, rangkak, dan momen terkunci adalah hasil construction stage.
+    """Beban yang ada di model. Berat sendiri, beban mati tambahan, prategang, susut, rangkak, dan momen terkunci adalah hasil construction stage.
 
     Traveller dilepas sesudah strukturnya menerus, jadi sebagian momennya tertinggal (PL, SNI 1725 Ps. 5.8 dan 7.5)."""
     loads, sinking, tendons = project.loads, len(settled(project)), has_tendons(project)
-    present = {"MS": True, "MA": True, "PL": project.traveller.weight_kn, "SH": True, "PR": tendons, "PR_SEC": tendons, "TD": True, "TB": True,
+    present = {"MS": True, "MA": loads.dead.works, "PL": project.traveller.weight_kn, "SH": True, "PR": tendons, "PR_SEC": tendons, "TD": True, "TB": True,
                "TR": traffic.curved, "EUN": loads.thermal, "TG": loads.thermal, "ES": sinking, "EWS": loads.wind, "EWL": loads.wind,
                "EQ": loads.seismic}
     cases = default_load_cases()
     for code, case in cases.items():
         case.aktif = bool(present.get(code))
-        if code in ("MS", "PL", "PR", "PR_SEC", "SH"):
+        if code in ("MS", "MA", "PL", "PR", "PR_SEC", "SH"):
             case.sumber = "construction_stage"
     cases["PL"].nama_cs = [TRAVELLER]             # beton basah closure mengikuti MS, lihat Combined._poured
+    cases["MA"].nama_cs = [MA]
     cases["TG"].varian = ["P"]                    # gradien hanya positif
     cases["ES"].jumlah_skenario = max(sinking, 1)
     return cases

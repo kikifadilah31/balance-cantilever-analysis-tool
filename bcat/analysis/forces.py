@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -46,7 +46,7 @@ class ModelForces:
     seconds: float                # lama seluruh prosesnya
     elements: tuple[int, ...]     # elemen dek
     stations: np.ndarray          # [elemen, ujung], m
-    cases: tuple[str, ...]
+    cases: tuple[str, ...]        # termasuk gempa; di hasil lama belum ada
     static: np.ndarray            # [load case, elemen, ujung, gaya]
     parts: tuple[str, ...]        # bagian construction stage, misalnya "Dead Load"
     stages: tuple[str, ...]
@@ -54,6 +54,9 @@ class ModelForces:
     warnings: tuple[str, ...] = ()          # dari program analisisnya
     controls: tuple[Control, ...] = ()
     response: Response | None = None        # hanya model lengkap
+    #: Sidik kombinasi di model yang dianalisis, lihat :func:`combination_mark`. Kosong = berbeda dari desain saat dibaca;
+    #: ``None`` = hasil lama yang belum mencatatnya.
+    combinations: str | None = None
 
     def __post_init__(self) -> None:
         ends = (len(self.elements), len(ENDS))
@@ -73,9 +76,23 @@ def deck_elements(model: BridgeModel) -> list[Element]:
     return [e for e in model.elements if isinstance(model.section(e), TaperedSection)]
 
 
+class Loads(Protocol):
+    """Hasil yang dipisah menurut bebannya, untuk dikalikan dengan faktor kombinasi."""
+    @property
+    def parts(self) -> tuple[str, ...]: ...
+
+    @property
+    def cases(self) -> tuple[str, ...]: ...
+
+
 def static_cases(model: BridgeModel) -> list[str]:
     """Load case di luar construction stage."""
-    return [c.name for c in model.load_cases if c.kind not in ("dead", "prestress", "construction")]
+    return [c.name for c in model.load_cases if not c.staged]
+
+
+def spectrum_cases(model: BridgeModel) -> list[str]:
+    """Load case gempa dari respons spektra. Di hasil, urutannya sesudah :func:`static_cases`."""
+    return [c.name for c in model.spectrum.cases] if model.spectrum else []
 
 
 def deck_stations(model: BridgeModel, elements: Iterable[Element]) -> np.ndarray:
@@ -99,3 +116,9 @@ def fingerprint(model: BridgeModel, section_format: str) -> str:
     for part in parts:
         digest.update(json.dumps(part, default=plain, separators=(",", ":")).encode())
     return digest.hexdigest()
+
+
+def combination_mark(model: BridgeModel) -> str:
+    """Sidik kombinasi model: nama, isi, dan faktornya, tanpa urutan dan keterangannya."""
+    rows = sorted([c.name, sorted(c.lists), [[t.source, t.name, float(t.factor)] for t in c.terms]] for c in model.combinations)
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()

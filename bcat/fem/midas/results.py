@@ -8,8 +8,9 @@ from itertools import product
 
 import numpy as np
 
-from bcat.analysis.forces import ENDS, PRESTRESS, Control, deck_elements, static_cases
-from bcat.analysis.response import (FORCES, MOVES, Response, TendonStress, boundary_stages, deck_nodes, first_stages,
+from bcat.analysis.forces import ENDS, PRESTRESS, Control, deck_elements, spectrum_cases, static_cases
+from bcat.analysis.check import opened_stage
+from bcat.analysis.response import (FORCES, KINDS, MOVES, LoadShares, Response, TendonStress, boundary_stages, deck_nodes, first_stages,
                                     lasting_supports, support_nodes)
 from bcat.fem.midas.client import Midas, MidasError
 from bcat.fem.model import BridgeModel
@@ -28,8 +29,8 @@ Report = Callable[[int, int], None]
 
 
 def stage_parts(model: BridgeModel) -> list[str]:
-    """Bagian hasil construction stage yang gayanya dijumlahkan, termasuk traveller dan beton basah."""
-    return [_PARTS[0], *(c.name for c in model.load_cases if c.kind == "construction"), *_PARTS[1:]]
+    """Bagian hasil construction stage yang gayanya dijumlahkan, termasuk traveller, beton basah, dan MA."""
+    return [_PARTS[0], *(c.name for c in model.load_cases if c.separate), *_PARTS[1:]]
 
 
 def _pieces(names: Sequence[str], rows_each: int) -> Iterator[Sequence[str]]:
@@ -73,6 +74,22 @@ def read_forces(api: Midas, model: BridgeModel, report: Report | None = None) ->
     return static, staged
 
 
+def read_spectra(api: Midas, model: BridgeModel) -> np.ndarray:
+    """``[gempa, elemen, ujung, gaya]``. Gabungan ragamnya, dengan tanda dari ragam yang dominan di arah itu."""
+    elements, cases = [e.id for e in deck_elements(model)], spectrum_cases(model)
+    place = {(e, end): (i, k) for i, e in enumerate(elements) for k, end in enumerate(ENDS)}
+    out = np.full((len(cases), len(elements), len(ENDS), len(_COLUMNS)), np.nan)
+    try:
+        for row in api.rows("BEAMFORCE", elements, [f"{name}(RS)" for name in cases]) if cases else ():
+            i, end = place[int(row["Elem"]), str(row["Part"])[0]]
+            out[cases.index(row["Load"].removesuffix("(RS)")), i, end] = [float(row[c]) for c in _COLUMNS]
+    except (KeyError, ValueError) as exc:
+        raise MidasError(f"Tabel gaya gempa dari Civil NX tidak dikenali ({type(exc).__name__}: {exc}).") from None
+    if np.isnan(out).any():
+        raise MidasError("Hasil respons spektranya tidak ada atau tidak lengkap.")
+    return out
+
+
 # --- tabel tegangan ---------------------------------------------------------------------------
 
 _CORNERS, _POINTS = 4, 10         # titik 1-4 di sudut box, 5-10 di web: atas, tengah, bawah, masing-masing kiri lalu kanan
@@ -113,6 +130,11 @@ _TENDON_COLUMNS = ("Tendon Stress/f_p1", "Tendon Stress/f_p2", "Tendon Stress/f_
 _LINK_COLUMNS = _COLUMNS          # gaya di sumbu lokal link: aksial = tegak, y = melintang, z = memanjang
 
 
+#: Di tabel perpindahan, Civil NX mencatat prategang, rangkak, dan susut di bagian primernya. Kombinasi Kuat hanya memuat bagian
+#: sekundernya, dan tabel kombinasi Civil NX karena itu tidak memuat perpindahan rangkak dan susut.
+_MOVED = {"Tendon Secondary": PRESTRESS, "Creep Secondary": "Creep Primary", "Shrinkage Secondary": "Shrinkage Primary"}
+
+
 def _incomplete(what: str) -> MidasError:
     return MidasError(f"Hasil analisis di Civil NX tidak lengkap: {what} tidak ada. Jalankan analisis lagi.")
 
@@ -130,13 +152,65 @@ def read_tendons(api: Midas, model: BridgeModel) -> tuple[TendonStress, ...]:
     return tuple(TendonStress(t.name, *found[t.name]) for t in model.tendons)
 
 
+def _tables(supports: Sequence[int], bearings: Sequence[int], nodes: Sequence[int]
+            ) -> list[tuple[str, Sequence[int], Sequence[int], tuple[str, ...]]]:
+    """Nama tabel, nomor yang diminta, node di barisnya, dan kolomnya, menurut urutan ``KINDS``. Nomor link bearing mengikuti
+    urutannya saat dikirim."""
+    return [("REACTIONG", supports, supports, FORCES), ("ELASTICLINK", list(range(1, len(bearings) + 1)), bearings, _LINK_COLUMNS),
+            ("DISPLACEMENTG", nodes, nodes, MOVES)]
+
+
+def read_loads(api: Midas, model: BridgeModel, response: Response, cases: Sequence[str]) -> LoadShares:
+    """Reaksi, gaya bearing, dan perpindahan per beban. ``cases``: load case yang gayanya terbaca, termasuk gempa.
+
+    Jumlah bagian construction stage harus sama dengan ``response``."""
+    stages, quakes = [s.name for s in model.stages], set(spectrum_cases(model))
+    chosen = tuple(sorted({opened_stage(model), len(stages) - 1})) if stages else ()
+    names, parts = [stages[k] for k in chosen], stage_parts(model) if stages else []
+    called = [f"{c}({'RS' if c in quakes else 'ST'})" for c in cases]
+    staged, static = {}, {}
+    for kind, (table, keys, places, columns) in zip(KINDS, _tables(response.supports, response.bearings, response.nodes)):
+        at, source = {node: i for i, node in enumerate(places)}, {p: p for p in parts}
+        a, b = np.full((len(chosen), len(parts), len(places), 6), np.nan), np.full((len(cases), len(places), 6), np.nan)
+        if kind == "movements" and parts:
+            source = {_MOVED.get(p, p): p for p in parts if p != PRESTRESS}
+            a[:, parts.index(PRESTRESS)] = 0.0
+        try:
+            for piece in _pieces([f"{p}(CS)" for p in source], 2 * len(keys) * len(chosen)) if keys else ():
+                for row in api.rows(table, keys, piece, names):
+                    if (i := at.get(int(row["Node"]))) is not None:
+                        part = source[row["Load"].removesuffix("(CS)")]
+                        a[names.index(row["Stage"]), parts.index(part), i] = [float(row[c]) for c in columns]
+            for piece in _pieces(called, 2 * len(keys)) if keys else ():
+                for row in api.rows(table, keys, piece):
+                    if (i := at.get(int(row["Node"]))) is not None:
+                        b[cases.index(row["Load"].partition("(")[0]), i] = [float(row[c]) for c in columns]
+        except (KeyError, ValueError) as exc:
+            raise MidasError(f"Tabel {table} per beban dari Civil NX tidak dikenali ({type(exc).__name__}: {exc}).") from None
+        whole = getattr(response, kind)
+        for k, stage in enumerate(chosen):
+            idle = np.isnan(whole[stage]).any(axis=-1)
+            a[k][:, idle] = np.nan
+            if np.isnan(a[k][:, ~idle]).any():
+                raise _incomplete(f"tabel {table} per beban di stage {names[k]}")
+            floor = 1e-3 if kind == "movements" else 1.0
+            if (~idle).any() and (np.abs(a[k].sum(axis=0) - whole[stage])[~idle].max()
+                                  > _TOLERANCE * max(floor, np.abs(a[k][:, ~idle]).max())):
+                raise MidasError(f"Jumlah tabel {table} per beban di stage {names[k]} berbeda dari {SUM} di Civil NX, jadi tidak dipakai.")
+        if stages:
+            b[:, idle] = np.nan
+            if np.isnan(b[:, ~idle]).any():
+                raise _incomplete(f"tabel {table} per load case")
+        staged[kind], static[kind] = a, b
+    return LoadShares(chosen, tuple(parts), tuple(cases), staged, static)
+
+
 def read_response(api: Midas, model: BridgeModel, report: Report | None = None) -> Response:
     """Tegangan tendon, reaksi, gaya bearing, dan perpindahan di akhir setiap stage."""
     stages = [s.name for s in model.stages]
     rank = {name: k for k, name in enumerate(stages)}
     supports, bearings, nodes = support_nodes(model), [b.bottom for b in model.bearings], deck_nodes(model)
-    jobs = [("REACTIONG", supports, supports, FORCES), ("ELASTICLINK", list(range(1, len(bearings) + 1)), bearings, _LINK_COLUMNS),
-            ("DISPLACEMENTG", nodes, nodes, MOVES)]          # nomor link bearing mengikuti urutannya saat dikirim
+    jobs = _tables(supports, bearings, nodes)
     asked = [(k, part) for k, (_, keys, *_) in enumerate(jobs) if keys for part in _pieces(stages, len(keys))]
     tables = [np.full((len(stages), len(places), 6), np.nan) for _, _, places, _ in jobs]
 

@@ -1,7 +1,8 @@
-"""Hasil analisis di folder model MIDAS: satu file ``<nama>_hasil.bcat`` di sebelah model yang dianalisis.
+"""Hasil analisis di folder model MIDAS: satu file ``<nama>_hasil.kft`` di sebelah model yang dianalisis.
 
 Selain gayanya, file ini mencatat ukuran dan waktu setiap model yang ditulis aplikasi. Dengan catatan itu model yang
-sudah diubah di luar aplikasi dikenali sebelum ditimpa. Isinya arsip NumPy tanpa objek Python, jadi aman dibuka.
+sudah diubah di luar aplikasi dikenali sebelum ditimpa. Desainnya ikut disimpan, supaya hasilnya bisa dibuka tanpa file
+proyeknya. Isinya arsip NumPy tanpa objek Python, jadi aman dibuka.
 """
 
 from __future__ import annotations
@@ -19,15 +20,16 @@ from typing import Any
 import numpy as np
 
 from bcat.analysis.forces import Control, ModelForces
-from bcat.analysis.response import Response, TendonStress
+from bcat.analysis.response import KINDS, LoadShares, Response, TendonStress
 
 FORMAT, VERSION = "bcat-hasil", 1
-SUFFIX = "_hasil.bcat"
+SUFFIX = "_hasil.kft"
+OLD_SUFFIX = "_hasil.bcat"          # nama sampai v0.4.0; masih dibaca, tidak lagi ditulis
 MODEL_SUFFIX = ".mcb"
 BACKUP = "cadangan"               # subfolder untuk model lain yang diganti saat pengiriman
 _ARRAYS = ("stations", "static", "staged")
-_RESPONSE = ("reactions", "links", "movements")
-_PLACES = ("supports", "bearings", "nodes")
+_RESPONSE, _PLACES = tuple(KINDS), tuple(KINDS.values())
+_SHARES = ("stages", "parts", "cases")
 _TEXTS = ("design", "program", "seconds", "elements", "cases", "parts", "stages", "warnings")
 _RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\.|$)")
 
@@ -42,6 +44,7 @@ class Analysis:
     project: str = ""                                               # file proyek pemilik folder ini
     models: dict[str, ModelForces] = field(default_factory=dict)    # menurut akhiran nama modelnya; "" = model lengkap
     files: dict[str, tuple[int, int]] = field(default_factory=dict)     # ukuran dan waktu setiap model yang ditulis
+    content: str = ""                                               # isi file proyek saat dianalisis; kosong di hasil yang lebih lama
 
     def written(self, path: Path) -> Analysis:
         """Catat keadaan ``path`` sekarang sebagai tulisan aplikasi ini."""
@@ -66,7 +69,20 @@ def _mark(path: Path) -> tuple[int, int] | None:
 # --- letak ------------------------------------------------------------------------------------
 
 def result_path(folder: str | Path, name: str) -> Path:
+    """File hasil yang ditulis."""
     return Path(folder) / (name + SUFFIX)
+
+
+def found_path(folder: str | Path, name: str) -> Path:
+    """File hasil yang dibaca: yang terakhir ditulis, bila yang berakhiran lama masih ada."""
+    new, old = (Path(folder) / (name + suffix) for suffix in (SUFFIX, OLD_SUFFIX))
+    a, b = _mark(new), _mark(old)
+    return old if b and (a is None or b[1] > a[1]) else new
+
+
+def result_name(path: Path) -> str | None:
+    """Nama modelnya dari nama file hasil; ``None`` bila akhirannya lain."""
+    return next((path.name.removesuffix(suffix) for suffix in (SUFFIX, OLD_SUFFIX) if path.name.endswith(suffix)), None)
 
 
 def model_path(folder: str | Path, name: str, key: str) -> Path:
@@ -133,7 +149,7 @@ def free_name(folder: str | Path, name: str, keys: tuple[str, ...]) -> str:
     """``name`` dengan nomor pertama yang belum dipakai model atau hasil lain di folder itu."""
     stem = re.sub(r"_\d+$", "", name)
     k = 2
-    while any(p.exists() for n in [f"{stem}_{k}"] for p in (result_path(folder, n), *(model_path(folder, n, key) for key in keys))):
+    while any(p.exists() for n in [f"{stem}_{k}"] for p in (found_path(folder, n), *(model_path(folder, n, key) for key in keys))):
         k += 1
     return f"{stem}_{k}"
 
@@ -142,15 +158,19 @@ def free_name(folder: str | Path, name: str, keys: tuple[str, ...]) -> str:
 
 def save(analysis: Analysis, path: Path) -> None:
     """Tulis lewat file sementara, supaya kegagalan di tengah tidak merusak hasil lama."""
-    meta: dict[str, Any] = {"format": FORMAT, "version": VERSION, "project": analysis.project, "files": analysis.files, "models": []}
+    meta: dict[str, Any] = {"format": FORMAT, "version": VERSION, "project": analysis.project, "content": analysis.content,
+                            "files": analysis.files, "models": []}
     arrays: dict[str, np.ndarray] = {}
     for k, (key, m) in enumerate(analysis.models.items()):
         meta["models"].append({"key": key, "when": m.when.isoformat(), **{name: getattr(m, name) for name in _TEXTS},
-                               "controls": [asdict(c) for c in m.controls], "response": None})
+                               "combinations": m.combinations, "controls": [asdict(c) for c in m.controls], "response": None})
         arrays |= {f"{name}_{k}": getattr(m, name) for name in _ARRAYS}
         if r := m.response:
             meta["models"][-1]["response"] = {name: getattr(r, name) for name in _PLACES} | {"tendons": [asdict(t) for t in r.tendons]}
             arrays |= {f"{name}_{k}": getattr(r, name) for name in _RESPONSE}
+            if r.loads:
+                meta["models"][-1]["response"]["loads"] = {name: getattr(r.loads, name) for name in _SHARES}
+                arrays |= {f"{name}_{what}_{k}": getattr(r.loads, what)[name] for name in _RESPONSE for what in ("staged", "static")}
     data = io.BytesIO()
     np.savez_compressed(data, meta=np.array(json.dumps(meta)), **arrays)
     tmp = path.with_name(path.name + ".tmp")
@@ -178,11 +198,17 @@ def load(path: Path) -> Analysis:
                                  for c in raw.get("controls", ()))              # belum ada di file yang lebih lama
                 response = None
                 if (more := raw.get("response")) is not None:                   # juga belum ada di sana
+                    loads = None
+                    if (shares := more.get("loads")) is not None:               # dan yang ini
+                        loads = LoadShares(*(tuple(shares[name]) for name in _SHARES),
+                                           *({name: data[f"{name}_{what}_{k}"] for name in _RESPONSE} for what in ("staged", "static")))
                     response = Response(tuple(TendonStress(**t) for t in more["tendons"]), **{name: tuple(more[name]) for name in _PLACES},
-                                        **{name: data[f"{name}_{k}"] for name in _RESPONSE})
+                                        **{name: data[f"{name}_{k}"] for name in _RESPONSE}, loads=loads)
                 models[raw["key"]] = ModelForces(when=datetime.fromisoformat(raw["when"]), **texts, controls=controls, response=response,
+                                                 combinations=raw.get("combinations"),
                                                  **{name: data[f"{name}_{k}"] for name in _ARRAYS})
-            return Analysis(meta["project"], models, {name: (int(a), int(b)) for name, (a, b) in meta["files"].items()})
+            return Analysis(meta["project"], models, {name: (int(a), int(b)) for name, (a, b) in meta["files"].items()},
+                            meta.get("content", ""))
     except StoreError:
         raise
     except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
@@ -197,14 +223,15 @@ def current(folder: str, name: str) -> Analysis | None:
     global _last
     if not folder or not name:
         return None
-    path = result_path(folder, name)
+    path = found_path(folder, name)
     if (mark := _mark(path)) is None:
         return None
-    if _last is None or _last[:2] != (path, mark):
+    if (kept := _last) is None or kept[:2] != (path, mark):          # bisa diganti utas lain di tengah jalan
         try:
-            _last = path, mark, load(path)
+            kept = path, mark, load(path)
         except StoreError as exc:
-            _last = path, mark, exc
-    if isinstance(_last[2], StoreError):
-        raise _last[2]
-    return _last[2]
+            kept = path, mark, exc
+        _last = kept
+    if isinstance(kept[2], StoreError):
+        raise kept[2]
+    return kept[2]

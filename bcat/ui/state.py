@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from bcat.project import storage
+from bcat.project import fields, storage
 from bcat.project.example import example_project
 from bcat.project.messages import first
 from bcat.project.model import MidasFiles, Project
@@ -22,31 +22,18 @@ from bcat.ui.results import Results
 
 log = logging.getLogger(__name__)
 HISTORY = 100
+get_path = fields.get
 
 
 class Rejected(ValueError):
     """Perubahan ditolak; proyek tetap seperti semula. Pesannya untuk pengguna."""
 
 
-def _step(target: Any, key: str) -> Any:
-    if isinstance(target, dict):
-        return target[key]
-    return target[int(key)] if isinstance(target, (list, tuple)) else getattr(target, key)
-
-
-def get_path(project: Project, path: str) -> Any:
-    """``piers.1.segments.0`` dibaca dari proyek; angka menunjuk isi daftar."""
-    value: Any = project
-    for key in path.split("."):
-        value = _step(value, key)
-    return value
-
-
 def set_path(project: Project, path: str, value: Any) -> None:
     *parents, last = path.split(".")
     target: Any = project
     for key in parents:
-        target = _step(target, key)
+        target = fields.step(target, key)
     if isinstance(target, dict):
         target[last] = value
     elif isinstance(target, list):
@@ -57,10 +44,14 @@ def set_path(project: Project, path: str, value: Any) -> None:
 
 #: Pilihan yang mengubah isian mana yang tampil, bukan sekadar nilainya.
 _SHAPING = ("kind", "role", "balance", "sgcw_whole")
+#: Daftar yang isinya bertambah saat diisi, tetapi isiannya selalu tampil. Halamannya tidak digambar ulang, supaya kursornya tidak hilang.
+_FILLING = ("equipment", "excluded")
 
 
 def shape(value: Any, key: str = "") -> Any:
     """Kerangka data tanpa nilainya. Halaman digambar ulang hanya bila kerangka ini berubah."""
+    if key in _FILLING:
+        return None
     if isinstance(value, dict):
         return tuple((k, shape(v, k)) for k, v in value.items())
     if isinstance(value, (list, tuple)):
@@ -84,11 +75,11 @@ class Session:
     # -- proyek ----------------------------------------------------------------------
 
     def replace(self, project: Project, path: Path | None = None, saved: bool = True,
-                report: list[str] | None = None) -> None:
-        """Buka proyek lain. ``saved=False`` dan ``report`` untuk hasil impor."""
+                report: list[str] | None = None, results: Results | None = None) -> None:
+        """Buka proyek lain. ``saved=False`` dan ``report`` untuk hasil impor; ``results``: hitungannya bila sudah selesai."""
         self.project, self.path, self.import_report = project, path, report
         self.generation += 1
-        self.results = Results(project)
+        self.results = results or Results(project)
         self._undo: list[Project] = []
         self._redo: list[Project] = []
         self._saved = project if saved else None
@@ -110,11 +101,14 @@ class Session:
             raise Rejected(str(exc)[:1].upper() + str(exc)[1:].rstrip(".") + ".") from None
         except (LookupError, AttributeError):
             raise Rejected("Data ini sudah tidak ada. Muat ulang halaman.") from None
-        if new == self.project:
-            return
+        if new != self.project:
+            self.adopt(new)
+
+    def adopt(self, project: Project, results: Results | None = None) -> None:
+        """Ganti proyeknya dengan ``project`` sebagai satu perubahan. ``results``: hitungannya bila sudah selesai."""
         self._undo = [*self._undo, self.project][-HISTORY:]
         self._redo = []
-        self._show(new)
+        self._show(project, results)
 
     def set(self, path: str, value: Any) -> None:
         self.edit(lambda p: set_path(p, path, value))
@@ -131,8 +125,13 @@ class Session:
         self.project = self.results.project = moved(self.project)
         self.announce()
 
-    def _show(self, project: Project) -> None:
-        self.project, self.results = project, Results(project)
+    def _show(self, project: Project, results: Results | None = None) -> None:
+        if results is None and project.model_copy(update={
+                "iteration": self.project.iteration, "precamber": self.project.precamber, "rebar": self.project.rebar,
+                "report": self.project.report}) == self.project:
+            self.results.project = project        # keempatnya tidak mengubah hitungan lain
+            results = self.results
+        self.project, self.results = project, results or Results(project)
         self.announce()
 
     @property

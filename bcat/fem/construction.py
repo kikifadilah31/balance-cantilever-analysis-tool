@@ -9,6 +9,8 @@ from __future__ import annotations
 from bcat.fem.model import BridgeModel, ConstructionStage, ElementLoad, LoadCase
 from bcat.fem.substructure import (BEARING, RESTRAIN, RIGID_PIER, RIGID_PT, RIGID_SS, STABILIZER, TEMP_FIX,
                                    shoring_group)
+from bcat.loads.permanent import WORK_GROUP, dead_loads
+from bcat.loads.sni_input import deck_elements
 from bcat.project.model import MainPier, Project, segment_name
 from bcat.segmentation.check import wet_weight
 from bcat.segmentation.layout import Block, bearing_station
@@ -76,6 +78,16 @@ class _Loads:
             self.at_tip(TRAVELLER, f"{name}_TR_{side}_{CLOSURE}", side, station, traveller, traveller * half)
             self.at_tip(WET, f"{name}_WC_{side}_{CLOSURE}", side, station, wet, wet * half)
 
+    def permanent(self) -> None:
+        """Aspal dan barrier, dipasang sesudah jembatan menerus."""
+        dead = self.project.loads.dead if self.project.loads else None
+        if dead is None or not dead.works:
+            return
+        case, lines = dead_loads(dead, self.sections.builder.deck_width, deck_elements(self.project, self.sections.layout), self.prefix)
+        self.model.load_cases.append(case)
+        self.model.line_loads += lines
+        self.model.load_groups += [f"{self.prefix}_{WORK_GROUP[work]}" for work in dead.works]
+
     def run(self) -> None:
         self.model.load_cases += [LoadCase(TRAVELLER, "construction", "Traveller"),
                                   LoadCase(WET, "construction", "Beton basah")]
@@ -87,6 +99,7 @@ class _Loads:
         for block in self.sections.layout.blocks:
             if block.kind == "closure":
                 self.closure(block)
+        self.permanent()
 
 
 # --- stage ------------------------------------------------------------------------------
@@ -180,6 +193,8 @@ class _Stages:
             case "dismantle":
                 out["loads_off"] = [f"{a.format('TR')}_{CLOSURE}" for k in range(len(self.project.spans))
                                     for a in self._sides(k)]
+            case "barrier" | "asphalt":
+                out["loads_on"] = [f"{self.prefix}_{WORK_GROUP[e.kind]}"]
         # Group yang tidak dibuat, misalnya beban terpusat atau SGPT, tidak disebut.
         return {k: [n for n in names if n in self.known[k.split("_")[0]]] for k, names in out.items()}
 

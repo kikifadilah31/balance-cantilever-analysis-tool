@@ -22,8 +22,10 @@ FIXITY = {"last": "Sesudah closure di kedua sisinya", "first": "Sesudah closure 
 #: Gambar satu stage: bentuk jembatannya, atau model yang dikirim ke MIDAS.
 PICTURES = {"bridge": "Jembatan", "model": "Model"}
 
-#: Durasi yang boleh kosong: arti kosongnya, dan keterangannya.
+SDL_HINT = "Stage-nya ada bila bebannya diisi di halaman Pembebanan"
+#: Durasi yang boleh kosong atau butuh keterangan: arti kosongnya, dan keterangannya.
 OPTIONAL = {"closure_wet_middle": ("sama", "Closure bentang tengah; kosong = sama dengan closure samping"),
+            "barrier": ("", SDL_HINT), "asphalt": ("", SDL_HINT),
             "sgcw_segment": ("sekaligus", "Lama setiap segmen cor SGCW; kosong = semua segmen di satu stage")}
 
 
@@ -40,7 +42,7 @@ def _durations() -> None:
                          ("Beton basah tengah", "closure_wet_middle"), ("Closure aktif", "closure_cast"),
                          ("Stressing", "closure_stress"))),
             ("Penyelesaian", (("Bongkar perancah", "shoring"), ("Lepas fiksasi", "fixity"),
-                              ("Bongkar traveller", "dismantle"), ("Rangkak-susut", "long_term"))),
+                              ("Bongkar traveller", "dismantle"), ("Barrier", "barrier"), ("Aspal", "asphalt"), ("Rangkak-susut", "long_term"))),
         ):
             c.section_title(title)
             with c.fields(130):

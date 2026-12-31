@@ -13,7 +13,7 @@ from typing import Any
 from bcat.box.section_model import roles_of
 from bcat.fem.midas.mct_writer import (AGGREGATE, CASE_TYPE, CEMENT, COMBINATION_LIST, CREEP_NAME, DIRECTION, GRAVITY, JACKED, MPA, RELAXATION,
                                        STRAND_DB, STRENGTH_NAME, TURN, Progress, SectionFormat, SectionRow, beam_load,
-                                       combination_terms, is_database_strand, is_solid, load_arms, mct_issues, native,
+                                       combination_terms, is_database_strand, is_solid, load_arms, load_group, mct_issues, native,
                                        sections_only, tip_moment)
 from bcat.fem.midas.psc_native import sect_json
 from bcat.fem.midas.section_values import SectionValues, section_values
@@ -174,7 +174,7 @@ def _beam_loads(model: BridgeModel) -> Items:
         arm = {"USE_ECCEN": True, "ECCEN_TYPE": 1, "ECCEN_DIR": f"L{p.axis.upper()}", "I_END": i, "J_END": j,
                "USE_J_END": isinstance(p, LineLoad) and p.arm_end is not None} if i or j else {"USE_ECCEN": False}
         rows.append((p.element, {
-            "LCNAME": p.case, "GROUP_NAME": "", "CMD": "BEAM", "TYPE": kind, "DIRECTION": DIRECTION[p.direction],
+            "LCNAME": p.case, "GROUP_NAME": load_group(p), "CMD": "BEAM", "TYPE": kind, "DIRECTION": DIRECTION[p.direction],
             "USE_PROJECTION": False, **arm, "D": [*places, *[0.0] * (4 - len(places))],
             "P": [*values, *[0.0] * (4 - len(values))]}))
         if moment := tip_moment(p):
@@ -294,7 +294,7 @@ def _stages(model: BridgeModel) -> list[Table]:
         "bITS": False, "iITS": 2, "bATS": True, "iT10": 2, "iT100": 5, "iT1K": 7, "iT5K": 10, "iT10K": 20,
         "bSD": False, "iBSC": 1, "bSDLE": False,
         "vEREC": [{"LTYPECC": c.name, "EREC": "ER", "vLCNAME": [c.name]}
-                  for c in model.load_cases if c.kind == "construction"]}
+                  for c in model.load_cases if c.separate]}
     return [Table("STAG", "Construction stage", _numbered(_stage(i, s) for i, s in enumerate(model.stages, 1))),
             Table("STCT", "Pengaturan analisis stage", {"1": control})]
 

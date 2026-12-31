@@ -12,21 +12,32 @@ dynamic = ["version"]
 authors = [{ name = "Kiki Fadilah Tanjung" }]
 dependencies = [
     "ezdxf>=1.4.4,<2",
+    # Templat lembar hitung tulangan box di laporan.
+    "jinja2>=3.1,<4",
+    # Lembar A3, plot, dan grafik laporan.
+    "matplotlib>=3.10,<4",
+    # Server MCP untuk Claude, hanya dipakai di bcat/mcp.
+    "mcp>=2.3,<3",
     # Jendela native lewat pywebview, atau peramban dengan --browser.
     "nicegui[native]>=4.2,<5",
     "numpy>=2.4.2,<3",
     "openpyxl>=3.1,<4",
     "pandas>=2.3.3,<3",
+    # Logo di kop.
+    "pillow>=11,<14",
     "pydantic>=2.7,<3",
     # Angka SNI 1725 dan SNI 2833 disimpan di bcat/sni/data/*.yaml.
     "pyyaml>=6,<7",
     # Konstanta puntir dan luas geser penampang di file MCT.
     "sectionproperties>=3.10.2,<4",
     "shapely>=2.1.2,<3",
+    # Penyusun PDF laporan; bekerja tanpa internet.
+    "typst>=0.13,<1",
 ]
 
 [project.scripts]
 bcat = "bcat.ui.app:main"
+bcat-mcp = "bcat.mcp.__main__:main"
 
 [dependency-groups]
 dev = [

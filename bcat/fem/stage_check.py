@@ -103,7 +103,7 @@ def stage_issues(model: BridgeModel) -> list[Issue]:
     loads: set[str] = set()
     members = {g.name: g.elements for g in model.groups}
     carriers: dict[str, set[int]] = {}
-    for load in model.element_loads:
+    for load in (*model.element_loads, *(p for p in model.line_loads if p.group)):
         carriers.setdefault(load.group, set()).add(load.element)
     path = {t.name: t.elements for t in model.tendons}
     for j in model.jacking:

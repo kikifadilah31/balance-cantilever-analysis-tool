@@ -184,10 +184,21 @@ class FixedLink:
 @dataclass(frozen=True)
 class LoadCase:
     name: str
-    #: ``construction``: bekerja di construction stage dan hasilnya terpisah; ``temporary``: beban statik saat konstruksi.
-    kind: Literal["dead", "prestress", "construction", "superimposed", "live", "wind", "wind_live", "temperature",
+    #: ``construction``: beban sementara di construction stage; ``erection``: beban tetap yang dipasang di satu stage. Hasil
+    #: keduanya terpisah dari berat sendiri. ``superimposed``: beban tetap di model tanpa stage; ``temporary``: beban statik saat konstruksi.
+    kind: Literal["dead", "prestress", "construction", "erection", "superimposed", "live", "wind", "wind_live", "temperature",
                   "gradient", "settlement", "temporary"]
     description: str = ""
+
+    @property
+    def separate(self) -> bool:
+        """Hasilnya dilaporkan sendiri di construction stage, tidak digabung dengan berat sendiri."""
+        return self.kind in ("construction", "erection")
+
+    @property
+    def staged(self) -> bool:
+        """Bekerja di construction stage, jadi bukan beban statik di luarnya."""
+        return self.separate or self.kind in ("dead", "prestress")
 
 
 @dataclass(frozen=True)
@@ -234,6 +245,7 @@ class LineLoad:
     end: float = 1.0
     value_end: float | None = None
     arm_end: float | None = None
+    group: str = field(default="", metadata=LATER)      # group beban; kosong = di luar construction stage
 
     @property
     def values(self) -> tuple[float, float]:
@@ -420,7 +432,7 @@ class BridgeModel:
     load_cases: list[LoadCase] = field(default_factory=list)
     self_weight: list[SelfWeight] = field(default_factory=list)
     element_loads: list[ElementLoad] = field(default_factory=list)
-    line_loads: list[LineLoad] = field(default_factory=list)       # load case statik, tanpa group beban
+    line_loads: list[LineLoad] = field(default_factory=list)       # yang di luar stage tanpa group beban
     point_forces: list[PointForce] = field(default_factory=list)
     temperatures: list[ElementTemperature] = field(default_factory=list)
     gradients: list[TemperatureGradient] = field(default_factory=list)

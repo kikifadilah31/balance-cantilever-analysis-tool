@@ -65,7 +65,7 @@ def _content(model: BridgeModel, full: bool) -> None:
         c.metric("Stage", str(len(model.stages)))
         c.metric("Volume beton", f"{c.show(sum(map(model.volume, model.elements)), 1)} m³")
         c.metric("Berat sendiri", f"{c.show(model.weight(), 0)} kN")
-    live = [x.name for x in model.load_cases if x.kind not in ("dead", "prestress", "construction")]
+    live = [x.name for x in model.load_cases if not x.staged]
     live += [x.name for x in model.spectrum.cases] if model.spectrum else []
     codes = list(dict.fromkeys(name.partition("_")[0] for name in live))
     ui.label(f"{'Beban layan' if full else 'Beban konstruksi'}: {len(live)} load case ({', '.join(codes)}), di luar construction stage." if live else
@@ -184,7 +184,7 @@ def _file(state: dict[str, Any]) -> None:
 
 # --- API ---------------------------------------------------------------------------------
 
-async def _deliver(model: BridgeModel) -> None:
+async def deliver_model(model: BridgeModel) -> None:
     kind = SESSION.project.modelling.section_format
     api, version, contents = await run.io_bound(connect)
     saved = None
@@ -229,7 +229,7 @@ def _api(state: dict[str, Any]) -> None:
         return _model(state).ready
 
     with c.card("Kirim langsung", "cloud_upload"):
-        button = c.button("Kirim ke Civil NX", "send", lambda: work("kirim", ready, lambda: _deliver(_model(state).model)),
+        button = c.button("Kirim ke Civil NX", "send", lambda: work("kirim", ready, lambda: deliver_model(_model(state).model)),
                           main=True).mark("kirim-api")
         report_area("kirim", button, ready)
         connection()
